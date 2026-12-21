@@ -23,7 +23,12 @@ if (empty($sessionToken) || !hash_equals($sessionToken, $token)) {
 }
 
 // Permission: admins and roles that can edit cases
-if (!has_role('admin') && !has_permission('edit_cases')) {
+// + «مدیر طراح»: فقط برای کیس‌های تیمِ خودش (قاعده در canAssignDesignerOnCase).
+$actor = current_user();
+$actorIsDesignManager = isDesignManagerUser($actor);
+if (!has_role('admin') && !has_permission('edit_cases')
+    && !in_array($actor['role'] ?? '', ['branch_admin', 'staff', 'secretary', 'technician'], true)
+    && !$actorIsDesignManager) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['success' => false, 'error' => 'forbidden']);
@@ -42,12 +47,21 @@ if (empty($caseIds) || !is_array($caseIds)) {
 
 // Validate designer if provided
 if ($designerId > 0) {
-    $chk = db()->prepare('SELECT id FROM users WHERE id = ?');
+    $chk = db()->prepare('SELECT id, is_designer FROM users WHERE id = ?');
     $chk->execute([$designerId]);
-    if (!$chk->fetch()) {
+    $designerRow = $chk->fetch();
+    if (!$designerRow || empty($designerRow['is_designer'])) {
         http_response_code(400);
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode(['success' => false, 'error' => 'invalid_designer']);
+        exit;
+    }
+    // مدیر طراح فقط می‌تواند به اعضای تیمِ خودش (یا خودش) بسپارد
+    if ($actorIsDesignManager && !has_permission('edit_cases')
+        && !in_array($designerId, designerScopeIds($actor), true)) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['success' => false, 'error' => 'designer_not_in_team']);
         exit;
     }
 }
@@ -72,6 +86,13 @@ foreach ($caseIds as $cid) {
     // A case already billed in a designer invoice must not be re-assigned
     if (!empty($case['designer_invoice_id'])) {
         $errors[] = "کیس #{$cid} قبلاً در فاکتور طراحی شماره {$case['designer_invoice_id']} ثبت شده است";
+        continue;
+    }
+
+    // «مدیر طراح» فقط کیس‌هایی را می‌تواند جابه‌جا کند که طراحشان خودش یا
+    // یکی از زیرمجموعه‌هایش باشد (یعنی طراحی به او محول شده است).
+    if (!canAssignDesignerOnCase($case, $actor)) {
+        $errors[] = "کیس #{$cid}: دسترسی به طراحی این کیس ندارید (فقط کیس‌های تیم خودتان)";
         continue;
     }
 

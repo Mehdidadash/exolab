@@ -19,12 +19,17 @@ if (empty($caseIds)) {
 
 $user = current_user();
 
+// قفلِ نشست را آزاد کن (ساختِ ZIP ممکن است طولانی باشد)
+panel_close_session_early();
 // ─── محدوده دسترسی: هر طرف فقط کیس‌های خودش را می‌تواند دانلود کند ───
 $scopeSql = '';
 $scopeParams = [];
 if ($user['role'] === 'designer') {
-    $scopeSql = ' AND c.designer_id = ?';
-    $scopeParams[] = (int) $user['id'];
+    // طراح فقط کیس‌های خودش؛ «مدیر طراح» کیس‌های طراحانِ زیرمجموعه‌اش را هم دارد.
+    $designerIds = designerScopeIds($user);
+    if (empty($designerIds)) $designerIds = [(int) $user['id']];
+    $scopeSql = ' AND c.designer_id IN (' . implode(',', array_fill(0, count($designerIds), '?')) . ')';
+    foreach ($designerIds as $dId) $scopeParams[] = (int) $dId;
 } elseif (in_array($user['role'] ?? '', ['lab', 'outsource_lab', 'customer_lab', 'partner_lab'], true)) {
     $scopeSql = ' AND (c.lab_id = ? OR c.outsourced_lab_id = ?)';
     $scopeParams[] = (int) $user['id'];
@@ -36,7 +41,7 @@ if ($user['role'] === 'designer') {
 
 $ph = implode(',', array_fill(0, count($caseIds), '?'));
 $stmt = db()->prepare("
-    SELECT cf.case_id, cf.filename, cf.original_name, c.received_date, cf.created_at AS file_created
+    SELECT cf.id, cf.case_id, cf.filename, cf.original_name, cf.rel_path, cf.uploader_id, c.received_date, cf.created_at AS file_created
     FROM case_files cf
     JOIN cases c ON c.id = cf.case_id
     WHERE cf.case_id IN ($ph) $scopeSql
@@ -46,6 +51,10 @@ $stmt = db()->prepare("
 ");
 $stmt->execute(array_merge($caseIds, $scopeParams));
 $rows = $stmt->fetchAll();
+// حریم خصوصیِ طراحان: فایلِ آپلودشده توسط «طراحِ دیگر» داخلِ ZIP نمی‌آید
+$rows = array_values(array_filter($rows, static function ($f) use ($user) {
+    return canSeeDesignerFile('case_file', (int) $f['id'], (int) ($f['uploader_id'] ?? 0), $user);
+}));
 
 if (empty($rows)) {
     http_response_code(404);
@@ -57,7 +66,25 @@ if (empty($rows)) {
 }
 
 $zipName = 'scan_' . jalaliDateForFilename(date('Y-m-d')) . '.zip';
-$outPath = __DIR__ . '/../storage/' . $zipName;
+
+// ── منابع و پاکسازیِ فایل‌های موقتِ قدیمی ──
+// اگر یک دانلودِ قبلی وسطِ کار قطع شده باشد، ZIPهای نیمه‌کاره در storage می‌مانند و
+// دیسک را پر می‌کنند (که روی هاستِ اشتراکی خودش باعثِ 503 می‌شود).
+@ini_set('memory_limit', '512M');
+@set_time_limit(0);
+$tmpDir = __DIR__ . '/../storage';
+if (!is_dir($tmpDir) || !is_writable($tmpDir)) {
+    $sysTmp = function_exists('sys_get_temp_dir') ? sys_get_temp_dir() : '';
+    if ($sysTmp !== '' && is_dir($sysTmp) && is_writable($sysTmp)) {
+        $tmpDir = $sysTmp;
+    }
+}
+foreach ((array) glob(rtrim($tmpDir, "/\\") . DIRECTORY_SEPARATOR . '*.zip') as $stale) {
+    if (is_file($stale) && filemtime($stale) < time() - 3600) {
+        @unlink($stale);
+    }
+}
+$outPath = rtrim($tmpDir, "/\\") . DIRECTORY_SEPARATOR . $zipName;
 $zip = new ZipArchive();
 if ($zip->open($outPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
     http_response_code(500);
@@ -77,10 +104,14 @@ foreach ($rows as $r) {
         $baseNames[$cid] = caseDownloadBaseName($cid);
     }
     $caseBase = $baseNames[$cid];
-    // نام داخل زیپ: scan_<تاریخ دریافت>.ext (در صورت تکرار: scan_<تاریخ>_(1).ext)
-    $dateStr = jalaliDateForFilename($r['received_date'] ?: ($r['file_created'] ?? date('Y-m-d')));
-    $fe = pathinfo($r['original_name'], PATHINFO_EXTENSION);
-    $entryBase = $caseBase . '/scan_' . $dateStr . ($fe !== '' ? '.' . $fe : '');
+    // نام داخل زیپ: **نام اصلیِ فایل** (دست‌نخورده) — فقط پیشوندِ خودکارِ قدیمی حذف میشود.
+    // دلیل: نرم‌افزار طراحی (exocad و…) بافت/رنگ را با نامِ نسبیِ فایل‌های همراه پیدا میکند؛
+    // اگر نام عوض شود رنگ مدل‌های PLY/OBJ لود نمیشود. (در صورت تکرار: نام_(1).ext)
+    $origName = caseFileDownloadName($r['original_name'] ?? null, $cid, $r['rel_path'] ?? null);
+    if ($origName === '') {
+        $origName = basename((string) $r['filename']);
+    }
+    $entryBase = $caseBase . '/' . $origName;
     $entry = $entryBase;
     $i = 1;
     while (isset($used[$entry])) {

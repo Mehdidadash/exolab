@@ -329,14 +329,16 @@ document.addEventListener('DOMContentLoaded', function () {
                         return;
                     }
                     // Build modal
+                    var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]; }); };
                     var rowsHtml = '';
                     data.forEach(function(c, idx) {
                         var safeData = encodeURIComponent(JSON.stringify(c));
                         rowsHtml += '<tr>' +
                             '<td><input type="checkbox" class="case-cb" data-idx="' + idx + '" checked></td>' +
                             '<td>' + c.id + '</td>' +
-                            '<td>' + (c.patient_name || '') + '</td>' +
-                            '<td>' + (c.service_title || '') + '</td>' +
+                            '<td>' + esc(c.patient_name || '') + '</td>' +
+                            '<td>' + esc(c.service_title || '') + '</td>' +
+                            '<td style="white-space:nowrap;">' + esc(c.status_name || '—') + '</td>' +
                             '<td style="white-space:nowrap;">' + fmtJalaliDate(c.received_date) + '</td>' +
                             '<td>' + fmt(c.total_price || c.unit_price || 0) + '</td>' +
                             '</tr>';
@@ -344,10 +346,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
 
                     var html = '<div class="case-selector-overlay" style="position:fixed; inset:0; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:99999;">' +
-                        '<div style="background:#fff; border-radius:12px; max-width:800px; width:90%; max-height:80vh; overflow:auto; padding:24px;">' +
+                        '<div style="background:#fff; border-radius:12px; max-width:900px; width:92%; max-height:80vh; overflow:auto; padding:24px;">' +
                         '<h3 style="margin-top:0;">انتخاب کیس‌ها</h3>' +
+                        '<p style="margin:0 0 10px; color:#64748b; font-size:.85rem;">وضعیت هر کیس را ببینید و فقط موارد دلخواه را تیک بزنید و بیفزایید.</p>' +
                         '<table style="width:100%; border-collapse:collapse;">' +
-                        '<thead><tr><th><input type="checkbox" id="case-select-all" checked></th><th>#</th><th>بیمار</th><th>خدمت</th><th>تاریخ دریافت</th><th>قیمت</th></tr></thead><tbody>' +
+                        '<thead><tr><th><input type="checkbox" id="case-select-all" checked></th><th>#</th><th>بیمار</th><th>خدمت</th><th>وضعیت</th><th>تاریخ دریافت</th><th>قیمت</th></tr></thead><tbody>' +
                         rowsHtml +
                         '</tbody></table>' +
                         '<div style="margin-top:16px; display:flex; gap:10px;">' +

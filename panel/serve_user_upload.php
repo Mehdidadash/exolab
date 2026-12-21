@@ -20,6 +20,16 @@ if (!$up || !userCanViewUserUpload($up)) {
     die('دسترسی غیرمجاز');
 }
 
+// حریم خصوصیِ طراحان: فایلِ کتابخانه‌ای که «طراحِ دیگر» آپلود کرده دیده نمی‌شود
+// (مگر هم‌تیمی/مدیر باشد یا دسترسیِ صریح مدیر شعبه/ادمین داشته باشد).
+if (!canSeeDesignerFile('user_upload', (int) $up['id'], (int) ($up['user_id'] ?? 0))) {
+    http_response_code(403);
+    die('دسترسی غیرمجاز — این فایل متعلق به طراح دیگری است');
+}
+
+// قفلِ نشست را آزاد کن (ارسالِ فایل/مدل ممکن است طولانی باشد)
+panel_close_session_early();
+
 $path = resolve_upload_path('user/' . $up['filename']);
 if (!file_exists($path)) {
     http_response_code(404);

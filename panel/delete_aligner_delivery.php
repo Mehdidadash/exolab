@@ -1,5 +1,6 @@
 <?php
-// panel/delete_aligner_delivery.php — حذف یک تحویلِ مرحلهٔ الاینر (تا وقتی فاکتور نشده)
+// panel/delete_aligner_delivery.php — حذف یک تحویلِ مرحلهٔ الاینر
+// اگر تحویل فاکتور شده باشد، ردیفِ مربوطه در فاکتور هم حذف و جمعِ فاکتور بازمحاسبه می‌شود.
 require_once __DIR__ . '/auth.php';
 require_login();
 
@@ -26,7 +27,8 @@ $d = $st->fetch();
 if (!$d) { http_response_code(404); die('تحویل یافت نشد.'); }
 
 $caseId = (int) $d['case_id'];
-$canManage = is_admin() || has_permission('edit_cases') || has_permission('update_case_status');
+$canManage = is_admin() || has_permission('edit_cases') || has_permission('update_case_status')
+    || has_permission('upload_files') || is_designer_user($user);
 if (!$canManage || !userCanViewCaseId($caseId, $user)) {
     http_response_code(403);
     die('دسترسی غیرمجاز.');
@@ -35,19 +37,28 @@ if (!$canManage || !userCanViewCaseId($caseId, $user)) {
 $back = 'view_case.php?id=' . $caseId . '#aligner';
 $sep = (strpos($back, '?') !== false) ? '&' : '?';
 
-if (!empty($d['invoice_id'])) {
-    // تحویلِ فاکتورشده نباید بی‌سر‌و‌صدا حذف شود
-    header('Location: ' . $back . $sep . 'error=' . rawurlencode('این تحویل در فاکتور #' . (int) $d['invoice_id'] . ' آمده است؛ اول باید از فاکتور خارج شود.'));
-    exit;
-}
-
+// تحویلِ فاکتورشده هم قابل حذف است؛ ردیفِ فاکتور حذف و جمعِ فاکتور بازمحاسبه می‌شود.
+$invoiceId = (int) ($d['invoice_id'] ?? 0);
 try {
-    db()->prepare('DELETE FROM case_aligner_deliveries WHERE id = ?')->execute([$id]);
-    log_case_activity($caseId, 'aligner_delivery_delete', json_encode(['id' => $id, 'date' => $d['delivered_date']], JSON_UNESCAPED_UNICODE));
+    $affectedInvoice = deleteCaseAlignerDelivery($id);
+    $stillThere = db()->prepare('SELECT COUNT(*) FROM case_aligner_deliveries WHERE id = ?');
+    $stillThere->execute([$id]);
+    if ((int) $stillThere->fetchColumn() > 0) {
+        throw new RuntimeException('delete_failed');
+    }
+    log_case_activity($caseId, 'aligner_delivery_delete', json_encode([
+        'id' => $id,
+        'date' => $d['delivered_date'],
+        'invoice_id' => $invoiceId ?: null,
+    ], JSON_UNESCAPED_UNICODE));
 } catch (Throwable $e) {
     header('Location: ' . $back . $sep . 'error=' . rawurlencode('حذف انجام نشد.'));
     exit;
 }
 
-header('Location: ' . $back . $sep . 'msg=' . rawurlencode('تحویل حذف شد.'));
+$msg = 'تحویل حذف شد.';
+if ($affectedInvoice > 0) {
+    $msg .= ' ردیف مربوطه از فاکتور #' . $affectedInvoice . ' حذف و جمع فاکتور به‌روزرسانی شد.';
+}
+header('Location: ' . $back . $sep . 'msg=' . rawurlencode($msg));
 exit;

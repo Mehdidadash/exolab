@@ -138,6 +138,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                     <th># کیس</th>
                                     <th>بیمار</th>
                                     <th>خدمت</th>
+                                    <th>وضعیت</th>
                                     <th>تعداد</th>
                                     <th>نرخ برون‌سپاری</th>
                                     <th>جمع</th>
@@ -155,6 +156,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                         <td><?= $c['id'] ?></td>
                                         <td><?= htmlspecialchars($c['patient_name']) ?></td>
                                         <td><?= htmlspecialchars($svcTitle) ?></td>
+                                        <td><?= htmlspecialchars($c['status_name'] ?? '—') ?></td>
                                         <td><?= toPersianDigits($qty) ?></td>
                                         <td>
                                             <?php if ($unitRate > 0): ?>

@@ -17,14 +17,17 @@ if ($doctorId && $uninvoicedOnly) {
         echo json_encode(['success' => false, 'error' => 'forbidden']);
         exit;
     }
-    // Only return cases that are delivered (status_id = 4) and not yet invoiced
+    // همهٔ کیس‌های فاکتورنشدهٔ این پزشک (بدون محدودیتِ وضعیت) + نام وضعیت تا کاربر
+    // خودش ببیند و تصمیم بگیرد کدام کیس به فاکتور اضافه شود.
     $stmt = db()->prepare(
-        "SELECT c.*, p.title AS service_title
+        "SELECT c.*, p.title AS service_title, cs.name AS status_name
          FROM cases c
          LEFT JOIN site_prices p ON c.service_id = p.id
+         LEFT JOIN case_statuses cs ON cs.id = c.status_id
          WHERE c.doctor_id = ?
            AND c.invoice_id IS NULL
-           AND c.status_id = 4
+           AND c.archived_at IS NULL
+           AND COALESCE(c.case_type, 'doctor') IN ('doctor', 'lab_out')
          ORDER BY c.received_date ASC, c.id ASC"
     );
     $stmt->execute([$doctorId]);

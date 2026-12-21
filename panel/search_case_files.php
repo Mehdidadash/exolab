@@ -38,8 +38,11 @@ if ($role === 'doctor') {
     $scopeParams[] = (int) $user['id'];
     $scopeParams[] = (int) $user['id'];
 } elseif ($role === 'designer') {
-    $scopeSql = 'c.designer_id = ?';
-    $scopeParams[] = (int) $user['id'];
+    // طراح فقط کیس‌های خودش؛ «مدیر طراح» کیس‌های تیمش را هم می‌بیند.
+    $designerIds = designerScopeIds($user);
+    if (empty($designerIds)) $designerIds = [(int) $user['id']];
+    $scopeSql = 'c.designer_id IN (' . implode(',', array_fill(0, count($designerIds), '?')) . ')';
+    foreach ($designerIds as $dId) $scopeParams[] = (int) $dId;
 } elseif (has_permission('view_all_cases') || has_permission('view_assigned_cases') || has_permission('view_own_cases')) {
     $scopeBranch = currentBranchId();
     if ($scopeBranch === null && function_exists('is_root_admin') && is_root_admin()) $scopeBranch = 1;
@@ -62,6 +65,13 @@ $where = [
     $scopeSql,
 ];
 $params = array_merge([$like, $like, $like, $q, $q], $scopeParams);
+
+// حریم خصوصیِ طراحان: فایل‌های آپلودشده توسط «طراحِ دیگر» در نتایج نمی‌آیند
+$fv = fileVisibilityScopeSql('case_file', 'cf.id', 'cf.uploader_id', $user);
+if ($fv['sql'] !== '1=1') {
+    $where[] = $fv['sql'];
+    $params = array_merge($params, $fv['params']);
+}
 
 if ($excludeCaseId > 0) {
     // فایل‌های خودِ این کیس و فایل‌هایی که قبلاً به آن وصل شده‌اند نمایش داده نمی‌شوند

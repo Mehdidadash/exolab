@@ -56,10 +56,12 @@ if ($root === null) {
 }
 
 // ─── دسترسی ───
+// حذفِ پوشه = حذفِ همهٔ فایل‌های داخلش (از جمله فایل‌های طراحانِ دیگر که برای این
+// کاربر پنهان‌اند) → فقط مدیر/کارمند یا دارندهٔ upload_files/edit_cases.
+// (طراحِ ساده فقط فایل/پوشهٔ خودش را می‌بیند و نباید پوشهٔ دیگران را پاک کند.)
 $canManage = is_admin()
     || has_permission('edit_cases')
-    || has_permission('upload_files')
-    || has_permission('upload_design_files');
+    || has_permission('upload_files');
 if (!$canManage || !userCanViewCaseId($caseId, $user)) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');

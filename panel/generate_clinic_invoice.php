@@ -158,7 +158,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                         <?php foreach ($groups as $gKey => $group): ?>
                             <div class="doctor-section">پزشک: <?= htmlspecialchars($group['name']) ?></div>
                             <table>
-                                <thead><tr><th style="width:40px;">انتخاب</th><th>#</th><th>بیمار</th><th>خدمت</th><th>تعداد</th><th>جمع</th></tr></thead>
+                                <thead><tr><th style="width:40px;">انتخاب</th><th>#</th><th>بیمار</th><th>خدمت</th><th>وضعیت</th><th>تعداد</th><th>جمع</th></tr></thead>
                                 <tbody>
                                 <?php foreach ($group['cases'] as $c): ?>
                                     <tr>
@@ -166,6 +166,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                         <td><?= $c['id'] ?></td>
                                         <td><?= htmlspecialchars($c['patient_name']) ?></td>
                                         <td><?= htmlspecialchars($c['service_title'] ?? '') ?></td>
+                                        <td><?= htmlspecialchars($c['status_name'] ?? '—') ?></td>
                                         <td><?= toPersianDigits($c['quantity'] ?? 1) ?></td>
                                         <td><?= formatAmountToman($c['total_price']) ?></td>
                                     </tr>

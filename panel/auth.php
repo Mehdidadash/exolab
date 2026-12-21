@@ -6,24 +6,54 @@ require_once __DIR__ . '/../includes/helpers.php';
 
 // Secure session configuration for shared hosting
 if (session_status() === PHP_SESSION_NONE) {
+    // تشخیصِ HTTPS: بعضی هاست‌ها/پروکسی‌ها (LiteSpeed، Cloudflare) متغیرِ HTTPS را ست نمی‌کنند.
+    $fwdProto  = strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''));
+    $cfVisitor = strtolower((string) ($_SERVER['HTTP_CF_VISITOR'] ?? ''));
+    $fwdSsl    = strtolower((string) ($_SERVER['HTTP_X_FORWARDED_SSL'] ?? ''));
     $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+            || str_contains($fwdProto, 'https')
+            || str_contains($cfVisitor, 'https')
+            || $fwdSsl === 'on'
+            || (string) ($_SERVER['SERVER_PORT'] ?? '') === '443';
 
     /*
-     * Dedicated session directory. On shared hosting the default save path is
-     * shared with other apps, whose PHP processes may garbage-collect our
-     * session files using the PHP default lifetime (~24 minutes) — that is why
-     * users were being logged out after ~30 minutes or whenever their IP
-     * changed. Keeping our sessions in their own folder stops other apps from
-     * deleting them. The directory is created automatically if missing and is
-     * protected from web access by storage/sessions/.htaccess.
+     * ★ پایداریِ نشست — «لاگ‌اوت‌های پراکنده» (۲۰۲۶-۱۲-۰۵)
+     *
+     * قبلاً فقط `storage/sessions` امتحان می‌شد؛ اگر این پوشه یک روز قابلِ‌نوشتن
+     * نبود (مثلاً بعد از دیپلوی با مالک/مجوزِ اشتباه)، PHP بی‌صدا به مسیرِ پیش‌فرضِ
+     * هاست برمی‌گشت و اپ‌های دیگرِ همان اکانت با عمرِ پیش‌فرض (~۲۴ دقیقه) فایل‌های
+     * نشستِ ما را GC می‌کردند ⇒ کاربران ناگهانی logout می‌شدند.
+     *
+     * حالا سه مرحله:
+     *   ۱) storage/sessions
+     *   ۲) پوشهٔ خصوصیِ همین اپ در /tmp (اپ‌های دیگر آن را GC نمی‌کنند)
+     *   ۳) وگرنه مسیرِ پیش‌فرض + ثبتِ هشدار در error_log
+     * آزمونِ نوشتن هم واقعی انجام می‌شود (is_writable تنها کافی نیست).
      */
-    $sessionDir = __DIR__ . '/../storage/sessions';
-    if (!is_dir($sessionDir)) {
-        @mkdir($sessionDir, 0775, true);
+    $sessionCandidates = [__DIR__ . '/../storage/sessions'];
+    $sysTmpDir = function_exists('sys_get_temp_dir') ? sys_get_temp_dir() : '';
+    if ($sysTmpDir !== '') {
+        $sessionCandidates[] = rtrim($sysTmpDir, "/\\") . DIRECTORY_SEPARATOR . 'exolab_sessions_' . substr(md5(__DIR__), 0, 10);
     }
-    if (is_dir($sessionDir) && is_writable($sessionDir)) {
-        session_save_path($sessionDir);
+    $sessionDirChosen = '';
+    foreach ($sessionCandidates as $cand) {
+        if (!is_dir($cand)) {
+            @mkdir($cand, 0775, true);
+        }
+        if (!is_dir($cand) || !is_writable($cand)) {
+            continue;
+        }
+        $probe = $cand . DIRECTORY_SEPARATOR . '.wtest_' . bin2hex(random_bytes(4));
+        if (@file_put_contents($probe, '1') !== false) {
+            @unlink($probe);
+            $sessionDirChosen = $cand;
+            break;
+        }
+    }
+    if ($sessionDirChosen !== '') {
+        session_save_path($sessionDirChosen);
+    } elseif (function_exists('exolab_log_throttled')) {
+        exolab_log_throttled('session_dir_unwritable', 'no writable session dir — using PHP default save_path', 3600);
     }
 
     // Keep sessions alive for a very long time (600 days) instead of the PHP
@@ -33,6 +63,8 @@ if (session_status() === PHP_SESSION_NONE) {
     }
     @ini_set('session.gc_probability', 1);
     @ini_set('session.gc_divisor', 100);
+    // شناسهٔ نشستِ ساخته‌شده توسطِ خودمان را فقط بپذیر (جلوگیری از session fixation)
+    @ini_set('session.use_strict_mode', '1');
 
     session_set_cookie_params([
         'lifetime' => 86400 * 600,
@@ -87,15 +119,46 @@ function current_user() {
     static $user = null;
     if ($user !== null) return $user;
     if (empty($_SESSION[USER_SESSION_KEY])) return null;
-    $stmt = db()->prepare('SELECT * FROM users WHERE id = ? AND active = 1 LIMIT 1');
-    $stmt->execute([(int)$_SESSION[USER_SESSION_KEY]]);
-    $user = $stmt->fetch();
+
+    try {
+        $stmt = db()->prepare('SELECT * FROM users WHERE id = ? AND active = 1 LIMIT 1');
+        $stmt->execute([(int)$_SESSION[USER_SESSION_KEY]]);
+        $user = $stmt->fetch();
+    } catch (\Throwable $e) {
+        // ⚠️ خطای گذرای دیتابیس نباید نشست را نابود کند؛ وگرنه کاربر بی‌دلیل
+        // از حساب خارج می‌شود. نشست دست‌نخورده می‌ماند و با رفعِ مشکل، درخواستِ
+        // بعدی دوباره وارد می‌شود.
+        if (function_exists('exolab_log_throttled')) {
+            exolab_log_throttled('current_user_db_error', $e->getMessage(), 60);
+        }
+        return null;
+    }
+
     if (!$user) {
+        // کاربر واقعاً حذف/غیرفعال شده است (نه خطای دیتابیس)
         unset($_SESSION[USER_SESSION_KEY]);
         session_destroy();
         return null;
     }
     return $user;
+}
+
+/**
+ * آزادکردنِ قفلِ فایلِ نشست برای درخواست‌های طولانی (دانلود/آپلود/PDF/ZIP).
+ *
+ * چرا مهم است: فایل‌های نشستِ PHP قفل می‌شوند؛ تا وقتی یک درخواستِ طولانی
+ * (مثلاً ساختِ ZIP طراحی‌ها) تمام نشود، **همهٔ** درخواست‌های دیگرِ همان کاربر
+ * (polling اعلان‌ها، جدول‌ها، باز کردن صفحهٔ جدید) پشتِ همان قفل می‌مانند و
+ * روی هاستِ اشتراکی باعثِ تایم‌اوت/۵۰۳ می‌شوند. با آزادکردنِ قفل، این درخواست‌ها
+ * بلافاصله جواب می‌گیرند.
+ *
+ * ⚠️ بعد از این فراخوانی نوشتن در $_SESSION ذخیره نمی‌شود؛ فقط بعد از پایانِ
+ * بررسی‌های دسترسی/CSRF صدا زده شود. (خواندنِ $_SESSION همچنان کار می‌کند.)
+ */
+function panel_close_session_early(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
 }
 
 function is_logged_in() {
@@ -239,6 +302,58 @@ function has_permission($permission) {
 }
 
 /**
+ * آیا کاربرِ جاری اجازهٔ دیدنِ «نامِ واقعیِ طراحِ» این کیس را دارد؟
+ *
+ * قاعدهٔ حریم خصوصیِ طراحان:
+ *   • کاربرانِ بیرونی (پزشک/کلینیک/لابراتوار) → هرگز (به‌جایش «طراح پیش‌فرض»).
+ *   • کارکنانِ داخلی (مدیر/مدیر شعبه/کارمند/منشی/تکنسین/مالی/…) → نامِ واقعی را می‌بینند.
+ *   • طراح/مدیر طراح → فقط نامِ خودش، طراحانِ زیرمجموعه‌اش و مدیرِ خودش؛
+ *     نامِ بقیهٔ طراح‌ها برایش ماسک می‌شود.
+ *
+ * @param int|null   $designerId شناسهٔ طراحِ همان کیس
+ * @param array|null $user       کاربر (پیش‌فرض: کاربرِ جاری)
+ */
+function canSeeDesignerNameOf(?int $designerId, ?array $user = null): bool {
+    $user = $user ?: current_user();
+    if (!$user) return false;
+    if (isExternalCaseViewer($user)) return false;   // پزشک/کلینیک/لابراتوار
+
+    $designerId = (int) ($designerId ?? 0);
+    if ($designerId <= 0) return true;              // کیس طراح ندارد → چیزی برای ماسک نیست
+
+    $internalRoles = ['admin', 'branch_admin', 'staff', 'secretary', 'technician', 'operator', 'powder', 'courier', 'finance'];
+    if (in_array($user['role'] ?? '', $internalRoles, true)) return true;
+
+    if (isDesignerCapable($user)) {
+        $me = (int) $user['id'];
+        if ($designerId === $me) return true;
+        if (in_array($designerId, designerScopeIds($user), true)) return true;
+        if ($designerId === getDesignerManagerId($me)) return true;   // مدیرِ خودش
+        return false;
+    }
+
+    return false;
+}
+
+/** برچسبِ جایگزینِ نامِ طراح وقتی کاربر اجازهٔ دیدنِ نام را ندارد. */
+function designerNameMaskLabel(?array $user = null): string {
+    $user = $user ?: current_user();
+    if ($user && !isExternalCaseViewer($user)) return 'طراح دیگر';
+    return defaultDesignerDisplayName();
+}
+
+/**
+ * نامی که باید برای «طراحِ کیس» به کاربرِ جاری نشان داده شود.
+ * اگر کاربر اجازهٔ دیدنِ نامِ آن طراح را نداشته باشد، برچسبِ ماسک برمی‌گردد.
+ */
+function designerNameForDisplay(?int $designerId, ?string $designerName, ?array $user = null): string {
+    $designerName = trim((string) $designerName);
+    if ($designerName === '') return '—';
+    if (canSeeDesignerNameOf($designerId, $user)) return $designerName;
+    return designerNameMaskLabel($user);
+}
+
+/**
  * Get the current request URI if it is an internal panel page (safe to return to after login).
  *
  * Data/AJAX endpoints (JSON pollers, DataTables feeds, upload/download handlers)
@@ -366,6 +481,74 @@ function can_manage_target_user(?array $target = null, ?int $targetId = null): b
 }
 
 /**
+ * آیا کاربرِ جاری مجاز به «دیدنِ» نمایهٔ این کاربر است؟ (بدون نیاز به اجازهٔ ویرایش)
+ *
+ * مدیر شعبه علاوه بر کاربرانِ شعبهٔ خودش، **طراحانِ سراسری** (کاربرانی با تیکِ «طراح»
+ * و شعبهٔ خالی) را هم می‌بیند؛ چون طراحی بین شعبه‌ها مشترک است و همین کاربران در
+ * لیست کاربران هم نمایش داده می‌شوند (مثلاً طراح پیش‌فرض که شعبه ندارد).
+ * ویرایشِ آن‌ها همچنان فقط با مدیر کل است (can_manage_target_user).
+ */
+function can_view_target_user(?array $target = null, ?int $targetId = null): bool {
+    $me = current_user();
+    if (!$me) return false;
+    if (is_root_admin()) return true;
+
+    if ($target === null && $targetId !== null) {
+        $st = db()->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
+        $st->execute([(int) $targetId]);
+        $target = $st->fetch() ?: null;
+    }
+    if (!$target) return false;
+
+    // نمایهٔ خودش
+    if ((int) $target['id'] === (int) $me['id']) return true;
+
+    // هر کاربری که مجاز به ویرایش تنظیماتش هست → نمایه‌اش را هم می‌بیند
+    // (مدیر شعبه: همهٔ کاربران به‌جز مدیر سیستم/مدیر شعبه).
+    if (can_edit_target_user($target)) return true;
+
+    // مدیر شعبه: هم‌شعبه‌ها را حتی اگر قابل ویرایش نباشند (مثل مدیر شعبهٔ خودش) می‌بیند
+    if (($me['role'] ?? '') === 'branch_admin') {
+        $branchId = managed_users_branch_id();
+        if ($branchId === null) return false;
+        if (in_array($target['role'] ?? '', ['admin'], true)) return false;
+        if ((int) ($target['branch_id'] ?? 0) === (int) $branchId) return true;
+        return !empty($target['is_designer']) && empty($target['branch_id']);
+    }
+
+    return false;
+}
+
+/**
+ * آیا کاربرِ جاری مجاز به «ویرایش تنظیمات» این کاربر است؟
+ *
+ * diff با can_manage_target_user():
+ *   • ویرایش: مدیر شعبه می‌تواند تنظیماتِ **همهٔ کاربران** را باز کند و تغییر دهد
+ *     (به‌جز «مدیر سیستم» و «مدیر شعبه» تا دسترسی افقی ساخته نشود) — شاملِ
+ *     طراحان، مدیران طراح، پزشکان و کلینیک‌های شعبه‌های دیگر.
+ *   • حذف: همچنان فقط کاربرانِ شعبهٔ خودِ مدیر (can_manage_target_user).
+ */
+function can_edit_target_user(?array $target = null, ?int $targetId = null): bool {
+    $me = current_user();
+    if (!$me) return false;
+    if (is_root_admin()) return true;
+    if (($me['role'] ?? '') !== 'branch_admin') return false;
+
+    if ($target === null && $targetId !== null) {
+        $st = db()->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
+        $st->execute([(int) $targetId]);
+        $target = $st->fetch() ?: null;
+    }
+    if (!$target) return false;
+
+    // خودش → از «پروفایل من» استفاده کند؛ مدیر سیستم/مدیر شعبه → ممنوع
+    if ((int) $target['id'] === (int) $me['id']) return false;
+    if (in_array($target['role'] ?? '', ['admin', 'branch_admin'], true)) return false;
+
+    return true;
+}
+
+/**
  * نقش‌هایی که کاربرِ جاری مجاز به انتساب آن‌هاست.
  * مدیر شعبه نمی‌تواند «مدیر سیستم» یا «مدیر شعبه» بسازد (تا دسترسی افقی نسازد).
  * @return array نقش‌های مجاز با آرایه‌ای از نام‌ها
@@ -458,16 +641,19 @@ function designerCanAccessUser(int $targetUserId): bool {
     if (!$user || !is_designer_user($user)) {
         return false;
     }
-    $designerId = (int) $user['id'];
+    // طراح: کیس‌های خودش | مدیر طراح: کیس‌های خودش و طراحانِ زیرمجموعه‌اش
+    $designerIds = designerScopeIds($user);
+    if (empty($designerIds)) $designerIds = [(int) $user['id']];
+    $ph = implode(',', array_fill(0, count($designerIds), '?'));
     // پزشکانِ عضوِ هر کلینیکی که می‌خواهد پروفایلش را ببیند (کلینیک اصلی یا عضویت چندگانه)
     $stmt = db()->prepare('
         SELECT COUNT(*) FROM cases c
-        WHERE c.designer_id = ?
+        WHERE c.designer_id IN (' . $ph . ')
           AND (c.doctor_id = ? OR c.lab_id = ?
                OR EXISTS (SELECT 1 FROM users du WHERE du.id = c.doctor_id AND du.clinic_id = ?)
                OR EXISTS (SELECT 1 FROM user_clinics uc WHERE uc.user_id = c.doctor_id AND uc.clinic_id = ?))
     ');
-    $stmt->execute([$designerId, $targetUserId, $targetUserId, $targetUserId, $targetUserId]);
+    $stmt->execute(array_merge($designerIds, [$targetUserId, $targetUserId, $targetUserId, $targetUserId]));
     return (int) $stmt->fetchColumn() > 0;
 }
 
@@ -630,6 +816,9 @@ function panel_layout_start($title = 'پنل مدیریت') {
 
                 <?php if ($navCanUpload): ?>
                     <a class="nav-link" href="uploads.php">آپلود فایل</a>
+                <?php endif; ?>
+                <?php if ($user): ?>
+                    <a class="nav-link" href="../pages/prices.php" target="_blank" rel="noopener">لیست قیمت سایت</a>
                 <?php endif; ?>
 
                 <?php if ($navCanInv || $navCanPay || $navIsAdmin): ?>
@@ -856,6 +1045,9 @@ function panel_layout_end() {
         document.addEventListener('click', requestPermission, { once: true });
 
         function poll() {
+            // تبِ پنهان درخواست نزند: چند تبِ باز، ده‌ها درخواستِ بی‌مورد می‌ساخت
+            // و روی هاستِ اشتراکی باعثِ شلوغی/تایم‌اوت می‌شد.
+            if (document.hidden) return;
             fetch('check_notifications.php?last_id=' + lastId, { cache: 'no-store', credentials: 'same-origin' })
                 .then(function(r){ return r.json(); })
                 .then(function(data){

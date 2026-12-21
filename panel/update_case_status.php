@@ -65,8 +65,11 @@ $user = current_user();
 $scope = '';
 $scopeParams = [];
 if ($user['role'] === 'designer') {
-    $scope = ' AND designer_id = ?';
-    $scopeParams[] = (int) $user['id'];
+    // طراح فقط کیس‌های خودش؛ «مدیر طراح» کیس‌های طراحانِ زیرمجموعه‌اش را هم مدیریت می‌کند.
+    $designerIds = designerScopeIds($user);
+    if (empty($designerIds)) $designerIds = [(int) $user['id']];
+    $scope = ' AND c.designer_id IN (' . implode(',', array_fill(0, count($designerIds), '?')) . ')';
+    foreach ($designerIds as $dId) $scopeParams[] = (int) $dId;
 } elseif ($user['role'] === 'doctor') {
     $scope = ' AND doctor_id = ?';
     $scopeParams[] = (int) $user['id'];

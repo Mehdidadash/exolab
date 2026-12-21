@@ -147,6 +147,10 @@ switch ($action) {
 
     // ══════════════ تغییر نام پوشه ══════════════
     case 'rename': {
+        // تغییر نام/جابه‌جاییِ پوشمه بر همهٔ فایل‌های داخل آن اثر می‌گذارد (از جمله فایل‌های
+        // طراحانِ دیگر) → همان محدودیتِ حذفِ پوشه اعمال می‌شود.
+        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files');
+        if (!$canManageAllFiles) folderError('forbidden', 403);
         $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
         if ($folder === null || $folder === '') folderError('invalid_folder');
 
@@ -204,6 +208,12 @@ switch ($action) {
 
     // ══════════════ حذف پوشه ══════════════
     case 'delete': {
+        // حذفِ پوشمه یعنی حذفِ **همهٔ** فایل‌های داخلش — از جمله فایل‌هایی که یک «طراحِ دیگر»
+        // آپلود کرده و برای کاربر فعلی پنهان است. پس فقط کسانی که مجوزِ مدیریتِ همهٔ
+        // فایل‌های کیس را دارند (مدیر/کارمند/دارای upload_files یا edit_cases).
+        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files');
+        if (!$canManageAllFiles) folderError('forbidden', 403);
+
         $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
         if ($folder === null || $folder === '') folderError('invalid_folder');
         if (!folderExists($caseId, $folder)) folderError('not_found', 404);

@@ -55,7 +55,12 @@ $canPrintWorkOrder = is_admin()
 
 // خروجی CSV: طراح هم بتواند استفاده کند (قبلاً فقط با مجوزِ export_csv فعال می‌شد).
 $canExportCsv = has_permission('export_csv') || is_designer_user($user);
-$designers = getAllDesigners();
+// طراحانِ قابل انتخاب برای «محول کردن طراحی»:
+//   • مدیر/کارمند/… → همهٔ طراحان
+//   • مدیر طراح/طراح → فقط خودش و زیرمجموعه‌اش (نامِ بقیهٔ طراح‌ها نباید دیده شود)
+$designers = getAssignableDesigners($user);
+// آیا این کاربر اصلاً اجازهٔ تغییرِ طراح دارد؟ (مدیر کل/شعبه/کارمند/منشی/تکنسین/مدیر طراح)
+$canChangeDesigner = has_permission('edit_cases') || has_role('admin') || isDesignManagerUser($user);
 $defaultDesigner = getDefaultDesigner();
 $defaultDesignerId = $defaultDesigner ? (int) $defaultDesigner['id'] : 0;
 $prices = getAllPrices();
@@ -152,7 +157,7 @@ panel_layout_start('مدیریت کیس‌ها');
             <?php if ($canExportCsv): ?>
             <button type="button" id="export-csv-btn" class="btn" style="background: #0891b2; color: #fff;" onclick="exportSelectedCSV()">📥 خروجی CSV</button>
             <?php endif; ?>
-            <?php if (has_permission('edit_cases') || has_role('admin')): ?>
+            <?php if ($canChangeDesigner): ?>
             <button type="button" id="change-designer-btn" class="btn" style="background: #d97706; color: #fff;" onclick="openChangeDesignerModal()">🔁 تغییر طراح</button>
             <?php endif; ?>
             <?php if (has_permission('edit_cases') || has_role('admin')): ?>
@@ -359,8 +364,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
                                 <option value="<?= (int) $defDes['id'] ?>" selected>طراح پیش‌فرض</option>
                             <?php endif; ?>
                         <?php else: ?>
-                            <?php $caseModalDesigners = getAllDesigners(); foreach ($caseModalDesigners as $des): ?>
-                            <option value="<?= $des['id'] ?>" <?= (int) $des['id'] === $defaultDesignerId ? 'selected' : '' ?>><?= htmlspecialchars($des['full_name']) ?><?= !empty($des['is_default_designer']) ? ' (پیش‌فرض)' : '' ?></option>
+                            <?php $caseModalDesigners = $designers; foreach ($caseModalDesigners as $des): ?>
+                            <option value="<?= $des['id'] ?>" <?= (int) $des['id'] === $defaultDesignerId ? 'selected' : '' ?>><?= htmlspecialchars($des['full_name']) ?><?= !empty($des['is_default_designer']) ? ' (پیش‌فرض)' : '' ?><?= !empty($des['is_design_manager']) ? ' (مدیر طراح)' : '' ?></option>
                             <?php endforeach; ?>
                         <?php endif; ?>
                     </select>
@@ -633,10 +638,10 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     <div id="cf-groups"></div>
                     <button type="button" id="cf-add-group" class="btn" style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0;">＋ افزودن گروه فایل دیگر</button>
                     <div id="cf-formats" style="margin-top:8px; font-size:.8rem; color:#64748b; line-height:1.8;">
-                        فرمت‌های مجاز: <b>STL، PLY، STP، STEP، OBJ، 3MF</b> (اسکن/مدل سه‌بعدی) ·
+                        فرمت‌های مجاز: <b>STL، PLY، XYZ، STP، STEP، OBJ، MTL، 3MF</b> (اسکن/مدل سه‌بعدی) ·
                         <b>matrix4، dentalProject، iftScan، constructionInfo، DCM، DICOM</b> (فایل دستگاهٔ اسکن) ·
                         <b>JPG، JPEG، PNG، GIF، WEBP، BMP</b> (تصویر) ·
-                        <b>RAR، ZIP</b> (بایگانی) · <b>PDF</b> · <b>TXT، XML، HTML</b>
+                        <b>RAR، ZIP</b> (بایگانی) · <b>PDF</b> · <b>TXT، XML، JSON، HTML</b>
                     </div>
                     <div id="case-files-progress" style="display:none; margin-top:10px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; font-size:.82rem; color:#333; margin-bottom:4px;">
@@ -708,8 +713,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
         if (window.CaseFiles) return;
         var TYPE_OPTIONS = <?= json_encode(caseFileTypeConfig()['options'], JSON_UNESCAPED_UNICODE) ?>;
         var TYPE_DEFAULT = <?= json_encode(caseFileTypeDefault($user)) ?>;
-        var ALLOWED = ['stl', 'ply', 'stp', 'step', 'obj', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf',
-            'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml', 'html', 'htm'];
+        var ALLOWED = ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', 'mtl', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf',
+            'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml', 'json', 'html', 'htm'];
         var ACCEPT = '.' + ALLOWED.join(',.');
         var host = document.getElementById('cf-groups');
         var groups = [];
@@ -1105,13 +1110,19 @@ $caseFormCtx = caseFormContextForCurrentUser([
 <div id="change-designer-modal" class="modal" style="display:none;">
     <div class="modal-content form-card" style="max-width:420px; margin:auto; padding:24px;">
         <h3 style="margin-bottom:12px;">تغییر طراح کیس‌ها</h3>
+        <?php if (isDesignManagerUser($user)): ?>
+            <p style="background:#fff7ed; border:1px solid #fed7aa; color:#9a3412; border-radius:8px; padding:8px 10px; font-size:0.85rem; line-height:1.8;">
+                شما <b>مدیر طراح</b> هستید؛ فقط می‌توانید طراحیِ کیس‌هایی را که طراحشان خودتان یا یکی از
+                طراحانِ زیرمجموعه‌تان است به اعضای تیمِ خودتان بسپارید یا از آن‌ها بگیرید.
+            </p>
+        <?php endif; ?>
         <p id="change-designer-count" style="margin-bottom:16px; color:#555;"></p>
         <div class="form-group">
             <label for="change-designer-select">طراح جدید</label>
             <select id="change-designer-select" style="width:100%;">
                 <option value="">بدون طراح (حذف طراح)</option>
                 <?php foreach ($designers as $des): ?>
-                    <option value="<?= $des['id'] ?>"><?= htmlspecialchars($des['full_name']) ?></option>
+                    <option value="<?= $des['id'] ?>"><?= htmlspecialchars($des['full_name']) ?><?= !empty($des['is_default_designer']) ? ' (پیش‌فرض)' : '' ?><?= !empty($des['is_design_manager']) ? ' (مدیر طراح)' : '' ?></option>
                 <?php endforeach; ?>
             </select>
             <small style="display:block; margin-top:6px; color:#525252;">فی طراحی و جمع کل هر کیس بر اساس نرخ طراح جدید به‌صورت خودکار دوباره محاسبه می‌شود.</small>
@@ -1293,6 +1304,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
         var labGroup = document.getElementById('lab-group');
         var labSelect = document.getElementById('case-lab-id');
         var labLabel = document.getElementById('lab-label');
+        // فیلد «فی برونسپاری با لابراتوار همکار» (lab_in / lab_out / برون‌سپاری جانبی)
+        if (typeof window.__SYNC_LAB_FEE__ === 'function') window.__SYNC_LAB_FEE__();
         if (!labGroup || !labSelect) return;
         if (type === 'doctor') {
             labGroup.style.display = 'none';
@@ -1349,6 +1362,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
             array_map(function ($p) { return (int) (!empty($p['requires_scan_body'])); }, array_column($prices, null, 'id')),
             JSON_UNESCAPED_UNICODE
         ) ?>;
+        // خدماتی که هنگام ثبت/ویرایش کیس فیلدِ «نوع اتصال» لازم دارند
+        window.__SVC_REQUIRES_CONNECTION__ = <?= json_encode(serviceConnectionTypeMap(), JSON_UNESCAPED_UNICODE) ?>;
         // خدماتی که هنگام ثبت/ویرایش کیس فیلدِ «نوع فیکسچر» لازم دارند
         // (کاستوم اباتمنت کره‌ای/اروپایی و هر خدمتی که در price_form.php تیک خورده باشد).
         // ⚠️ از serviceFixtureTypeMap() استفاده می‌شود (نقطهٔ واحدِ قاعده) تا خدماتِ
@@ -1592,6 +1607,10 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     PRICE_STATE.unitLoaded = true;
                     PRICE_STATE.unitFailed = false;
                     if (typeof applyServicePricingNote === 'function') applyServicePricingNote();
+                    // کیس lab_in: «فی برونسپاری» همان فی خدمتِ خوانده‌شده از دیتابیس است
+                    if (String(jQuery('#case-type').val() || '') === 'lab_in' && typeof syncLabFeeField === 'function') {
+                        syncLabFeeField({ noFetch: true });
+                    }
                 }
                 if (needDesignReq) {
                     var fee = (resp && resp.design_fee !== null && resp.design_fee !== undefined) ? parseFloat(resp.design_fee) : null;
@@ -2318,20 +2337,7 @@ $caseFormCtx = caseFormContextForCurrentUser([
 
             jQuery('#add-case-btn').on('click', function(e){
                 e.preventDefault();
-                jQuery('#case-form')[0].reset();
-                priceStateReset();
-                jQuery('#case-id').val('');
-                jQuery('#case-parent-id').val('');
-                if (window.CaseTeethPicker) { CaseTeethPicker.reset(); }
-                // سایه‌ی انتخاب‌شده در فرمِ قبلی نباید باقی بماند
-                jQuery('#case-shade').val('');
-                if (window.ShadePickerSync) window.ShadePickerSync();
-                // حالت پیش‌فرض «کیس دکتر» → لابراتوار مخفی است تا نوع کیس تغییر کند
-                jQuery('#case-type').val('doctor');
-                toggleCaseType('doctor');
-                // درخواست کست: در فرمِ جدید باید پیش‌فرض خاموش باشد
-                var castNew = document.getElementById('case-cast-requested');
-                if (castNew) castNew.checked = false;
+                resetCaseFormToNew();
                 openCaseModal('افزودن کیس جدید', true);
             });
 
@@ -2339,11 +2345,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
             var urlParams = new URLSearchParams(window.location.search);
             var addSub = urlParams.get('add_sub');
             if (addSub) {
-                jQuery('#case-form')[0].reset();
-                priceStateReset();
-                jQuery('#case-id').val('');
+                resetCaseFormToNew();
                 jQuery('#case-parent-id').val(addSub);
-                if (window.CaseTeethPicker) { CaseTeethPicker.reset(); }
                 // Prefill from the parent case to save time
                 var parentCase = <?= json_encode($addSubParent ?? null, JSON_UNESCAPED_UNICODE) ?>;
                 if (parentCase) {
@@ -2408,6 +2411,7 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     // «درخواست کست» کیسِ زیرمجموعه هم از کیسِ اصلی ارث می‌رسد
                     var castSub = document.getElementById('case-cast-requested');
                     if (castSub) castSub.checked = !!Number(parentCase.case_cast_requested || 0);
+                    if (typeof syncLabFeeField === 'function') syncLabFeeField();
                     <?php if (!$isDoctor): ?>
                     setTimeout(function(){ initCaseReceivedDate(); }, 100);
                     <?php endif; ?>
@@ -2572,27 +2576,55 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 setTimeout(function(){ initCaseReceivedDate(); }, 100);
                 <?php endif; ?>
             }
+            // ─── ریستِ کاملِ فرمِ «کیس جدید» ───
+            // reset() فقط مقادیر را برمی‌گرداند؛ فیلدهای شرطی (نوع اسکن‌بادی/اتصال/فیکسچر،
+            // لابراتوار، برون‌سپاری جانبی و ...) و وضعیتِ سایه/دندان/فایل‌ها/قیمت‌ها پاک
+            // نمی‌شدند و بعد از ذخیرهٔ کیسِ زیرمجموعه در فرمِ بعدی باقی می‌ماندند.
+            function resetCaseFormToNew(){
+                var formEl = jQuery('#case-form')[0];
+                if (formEl) formEl.reset();
+                clearCaseFormMsg();
+                priceStateReset();
+                jQuery('#case-id').val('');
+                jQuery('#case-parent-id').val('');
+                if (window.CaseTeethPicker) { CaseTeethPicker.reset(); }
+                else { jQuery('#case-teeth').val(''); }
+                jQuery('#case-shade').val('');
+                if (window.ShadePickerSync) window.ShadePickerSync();
+                // نوع کیس → پیش‌فرض «کیس دکتر» و مخفی‌شدن فیلدهای وابسته (لابراتوار/برون‌سپاری)
+                var typeSel = document.getElementById('case-type');
+                if (typeSel) typeSel.value = 'doctor';
+                if (typeof toggleCaseType === 'function') toggleCaseType('doctor');
+                // نوع اسکن‌بادی / اتصال / فیکسچر + دکمهٔ «ذخیره و ایجاد کیس زیرمجموعه»
+                if (typeof toggleCaseScanBodyField === 'function') toggleCaseScanBodyField();
+                // یادداشت‌های راهنما
+                var dn = document.getElementById('case-design-note'); if (dn) { dn.textContent = ''; dn.style.display = 'none'; }
+                var pn = document.getElementById('case-price-note'); if (pn) { pn.textContent = ''; pn.style.display = 'none'; }
+                var fn = document.getElementById('case-design-fee-note'); if (fn) { fn.textContent = ''; fn.style.display = 'none'; }
+                // برون‌سپاری جانبی (پنل جمع‌شده) → بسته شود
+                var soBody = document.getElementById('side-outsource-body');
+                if (soBody) soBody.style.display = 'none';
+                var soCaret = document.querySelector('.side-outsource-caret');
+                if (soCaret) soCaret.textContent = '▾';
+                // فایل‌ها + پیشرفت آپلود
+                if (window.CaseFiles) window.CaseFiles.reset();
+                var progWrap = document.getElementById('case-files-progress');
+                if (progWrap) progWrap.style.display = 'none';
+                // دکمهٔ ذخیره
+                jQuery('#case-save').prop('disabled', false).text('ذخیره');
+                // توکن ارسال
+                window.__CASE_SUBMIT_TOKEN__ = null;
+                editReceivedJalali = '';
+            }
+
             function closeCaseModal(){
                 jQuery('#case-modal').css({display: 'none'});
-                jQuery('#case-form')[0].reset();
-                clearCaseFormMsg();
+                // ریستِ کامل (مقادیر + فیلدهای شرطی + سایه/دندان/فایل‌ها/قیمت‌ها)
+                resetCaseFormToNew();
                 // دکمهٔ «ذخیره و ایجاد کیس زیرمجموعه» با ریستِ فرم پنهان شود
                 var subBtn = document.getElementById('case-save-and-sub');
                 if (subBtn) subBtn.style.display = 'none';
                 window.__SUBCASE_NEXT__ = false;
-                if (window.CaseTeethPicker) { CaseTeethPicker.reset(); }
-                // رنگِ سایه‌ی انتخاب‌شده باید با بستن فرم پاک شود
-                // (reset فقط مقدار input مخفی را پاک می‌کند، نه کلاسِ فعالِ سواچ‌ها)
-                jQuery('#case-shade').val('');
-                if (window.ShadePickerSync) window.ShadePickerSync();
-                jQuery('#case-save').prop('disabled', false).text('ذخیره');
-                var progWrap = document.getElementById('case-files-progress');
-                if (progWrap) progWrap.style.display = 'none';
-                if (window.CaseFiles) window.CaseFiles.reset();
-                // توکنِ ارسال پاک شود تا فرمِ بعدی توکنِ تازه بگیرد
-                window.__CASE_SUBMIT_TOKEN__ = null;
-                // وضعیتِ قیمت‌ها هم برای فرمِ بعدی پاک شود
-                priceStateReset();
                 setTimeout(function(){ jQuery('#case-received-date').val(''); }, 100);
             }
             jQuery('#case-cancel').on('click', function(){ closeCaseModal(); });
@@ -2600,12 +2632,73 @@ $caseFormCtx = caseFormContextForCurrentUser([
             // submitter را در رویداد submit نمی‌دهند.
             jQuery('#case-save-and-sub').on('click', function(){ window.__SUBCASE_NEXT__ = true; });
 
-            // Auto-fill the side-outsourcing rate from outsource_rates when lab+service are chosen.
+            // ─── «فی برونسپاری با لابراتوار همکار» (lab_in / lab_out / برونسپاری جانبی) ───
+            function labFeeEls(){
+                return {
+                    group: document.getElementById('case-lab-fee-group'),
+                    label: document.getElementById('case-lab-fee-label'),
+                    note:  document.getElementById('case-lab-fee-note'),
+                    input: document.getElementById('case-outsourced-rate'),
+                    type:  String((document.getElementById('case-type') || {}).value || 'doctor'),
+                    lab:   String((document.getElementById('case-lab-id') || {}).value || ''),
+                    svc:   String((document.getElementById('case-service-id') || {}).value || ''),
+                    sideLab: String((document.getElementById('case-outsourced-lab') || {}).value || ''),
+                    sideSvc: String((document.getElementById('case-outsourced-service') || {}).value || '')
+                };
+            }
+            // نمایش/مخفی‌کردن و هم‌گام‌سازی فیلد فی برونسپاری
+            function syncLabFeeField(opts){
+                opts = opts || {};
+                var e = labFeeEls();
+                if (!e.group || !e.input) return;
+                var isLabType = (e.type === 'lab_in' || e.type === 'lab_out');
+                var hasSide = !!e.sideLab;
+                if (!isLabType && !hasSide) { e.group.style.display = 'none'; return; }
+                e.group.style.display = 'block';
+                if (isLabType && e.type === 'lab_in') {
+                    if (e.label) e.label.textContent = 'فی لابراتوار همکار (تومان)';
+                    if (e.note) e.note.textContent = 'ما از لابراتوار همکار می‌گیریم.';
+                    if (opts.fromFee) return;
+                    var up = String(jQuery('#case-unit-price').val() || '');
+                    if (up !== '') e.input.value = up;
+                } else if (isLabType && e.type === 'lab_out') {
+                    if (e.label) e.label.textContent = 'فی برونسپاری به لابراتوار (تومان)';
+                    if (e.note) e.note.textContent = 'ما به لابراتوار همکار می‌پردازیم.';
+                    if (!opts.noFetch) fetchLabOutsourceRate();
+                } else {
+                    if (e.label) e.label.textContent = 'نرخ برونسپاری جانبی (تومان)';
+                    if (e.note) e.note.textContent = 'ما به لابراتوار جانبی می‌پردازیم.';
+                    if (!opts.noFetch && e.sideLab && e.sideSvc) fetchOutsourceRate();
+                }
+            }
+            window.__SYNC_LAB_FEE__ = function(){ syncLabFeeField(); };
+            // نرخ برونسپاری کیس lab_out: از جدول نرخ‌ها (get_outsource_rate) خوانده می‌شود
+            function fetchLabOutsourceRate(){
+                var e = labFeeEls();
+                if (!e.input || e.type !== 'lab_out' || !e.lab || !e.svc) return;
+                var csrf = '<?= htmlspecialchars($csrf_token) ?>';
+                jQuery.ajax({
+                    url: 'get_outsource_rate.php',
+                    type: 'GET',
+                    data: { lab_id: e.lab, service_id: e.svc },
+                    headers: { 'X-CSRF-Token': csrf },
+                    dataType: 'json',
+                    success: function(resp){
+                        if (resp && resp.rate != null) {
+                            e.input.value = Math.round(Number(resp.rate));
+                            e.input.setAttribute('placeholder', 'نرخ اختصاصی');
+                        }
+                    }
+                });
+            }
+            // نرخ برونسپاری جانبی: از جدول نرخ‌ها خوانده می‌شود
             function fetchOutsourceRate(){
                 var lab = jQuery('#case-outsourced-lab').val();
                 var svc = jQuery('#case-outsourced-service').val();
                 var rateInput = jQuery('#case-outsourced-rate');
-                if (!lab || !svc) return;
+                var type = String(jQuery('#case-type').val() || 'doctor');
+                // در کیس‌های lab_in/lab_out، نرخِ همین فیلد معنای دیگری دارد؛ فقط برون‌سپاری جانبی/کیس دکتر
+                if (!lab || !svc || type === 'lab_in' || type === 'lab_out') return;
                 var csrf = '<?= htmlspecialchars($csrf_token) ?>';
                 jQuery.ajax({
                     url: 'get_outsource_rate.php',
@@ -2624,7 +2717,31 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     }
                 });
             }
-            jQuery(document).on('change', '#case-outsourced-lab, #case-outsourced-service', fetchOutsourceRate);
+            jQuery(document).on('change', '#case-outsourced-lab, #case-outsourced-service', function(){
+                syncLabFeeField();
+                fetchOutsourceRate();
+            });
+            jQuery(document).on('change', '#case-lab-id, #case-service-id', function(){
+                var type = String(jQuery('#case-type').val() || 'doctor');
+                if (type === 'lab_in') syncLabFeeField({ noFetch: true });
+                else if (type === 'lab_out') syncLabFeeField();
+            });
+            // هم‌گام‌سازی دوطرفهٔ «فی برونسپاری» و «فی خدمت» برای کیس lab_in
+            jQuery(document).on('input change', '#case-outsourced-rate', function(){
+                var type = String(jQuery('#case-type').val() || 'doctor');
+                if (type === 'lab_in') {
+                    jQuery('#case-unit-price').val(this.value);
+                    PRICE_STATE.unitTouched = true;
+                    if (typeof applyServicePricingNote === 'function') applyServicePricingNote();
+                }
+            });
+            jQuery(document).on('input change', '#case-unit-price', function(){
+                var type = String(jQuery('#case-type').val() || 'doctor');
+                if (type === 'lab_in') {
+                    var f = document.getElementById('case-outsourced-rate');
+                    if (f) f.value = this.value;
+                }
+            });
 
             // Toggle the collapsible side-outsourcing section (robust open/close)
             (function(){
@@ -2707,6 +2824,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 jQuery('#case-outsourced-lab').val(keepOutLabId);
                 keepDesignerOption(data.designer_id);
                 jQuery('#case-designer-id').val(data.designer_id || '');
+                // اگر خدمت طراحی لازم ندارد، طراحِ ذخیره‌شده هم «بدون طراح» نمایش داده شود
+                syncDesignerWithService('init');
                 // کلینیکِ کیس: اول گزینه را اضافه کن (اگر در لیستِ فیلترشده نبود)، بعد مقدار بده
                 keepClinicOption(data.clinic_id);
                 jQuery('#case-clinic-id').val(data.clinic_id || '');
@@ -2733,6 +2852,9 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 // نباید جلوی ذخیرهٔ کیس را بگیرد.
                 PRICE_STATE.unitPending = 0; PRICE_STATE.unitLoaded = true; PRICE_STATE.unitFailed = false;
                 PRICE_STATE.designPending = 0; PRICE_STATE.designLoaded = true; PRICE_STATE.designFailed = false;
+                // فیلد «فی برونسپاری» هم‌گام با مقدار ذخیره‌شده (یا نرخ دیتابیس) پر شود
+                var savedLabFee = String(jQuery('#case-outsourced-rate').val() || '');
+                if (typeof syncLabFeeField === 'function') syncLabFeeField({ noFetch: savedLabFee !== '' });
             }
 
             jQuery('#case-form').on('submit', function(e){
@@ -2910,11 +3032,9 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     ? window.serviceRequiresDesign(serviceId)
                     : true;
                 if (!needsDesign) {
-                    if (userChangedService) {
-                        // مطمئن می‌شویم گزینهٔ «بدون طراح» وجود دارد، وگرنه انتخاب پاک نمی‌شد
-                        ensureEmptyDesignerOption();
-                        jQuery('#case-designer-id').val('');
-                    }
+                    // خدمت بدون نیاز به طراحی → طراح همیشه «بدون طراح» شود
+                    ensureEmptyDesignerOption();
+                    jQuery('#case-designer-id').val('');
                     if (note) {
                         note.textContent = 'برای این خدمت طراحی لازم نیست؛ کیس به‌صورت پیش‌فرض بدون طراح و با هزینهٔ طراحیِ ۰ ثبت می‌شود.';
                         note.style.display = 'block';
@@ -3014,20 +3134,28 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 loadCasePricing({ serviceId: serviceId, doctorId: doctorId, labId: labId, caseType: caseType });
             }
             var DEFAULT_CONNECTION_TYPE = 'cement-retained';   // «چسب‌شونده»
+            function serviceRequiresConnectionFor(v) {
+                if (!v) return false;
+                var m = window.__SVC_REQUIRES_CONNECTION__ || {};
+                return m[v] === undefined ? false : !!m[v];
+            }
             function toggleCaseScanBodyField() {
                 var wrap = document.getElementById('case-scan-body-group');
                 var connWrap = document.getElementById('case-connection-group');
                 var fixWrap = document.getElementById('case-fixture-group');
                 var sid = String(jQuery('#case-service-id').val() || '');
                 var on  = serviceRequiresScanBodyFor(sid);
+                var onConn = serviceRequiresConnectionFor(sid);
                 var onFix = serviceRequiresFixtureFor(sid);
-                // فیلدهای نوع اسکن‌بادی + نوع اتصال با هم ظاهر/ناپدید می‌شوند
+                // هر فیلد فقط با پرچمِ مربوط به خودش نمایش داده می‌شود.
                 if (wrap) wrap.style.display = on ? 'block' : 'none';
-                if (connWrap) connWrap.style.display = on ? 'block' : 'none';
+                if (connWrap) connWrap.style.display = onConn ? 'block' : 'none';
                 if (fixWrap) fixWrap.style.display = onFix ? 'block' : 'none';
                 if (!on) {
                     var sel = document.getElementById('case-scan-body-type');
                     if (sel) sel.value = '';
+                }
+                if (!onConn) {
                     var connSel = document.getElementById('case-connection-type');
                     if (connSel) connSel.value = '';
                 } else {

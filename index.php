@@ -5,7 +5,7 @@ $PAGE = [
     'key'         => '',
     'path'        => 'index.php',
     'title'       => 'لابراتوار دیجیتال دندانسازی اگزولب | اسکن داخل دهانی، میلینگ سنتری و الاینر شفاف',
-    'description' => 'EXOLAB ارائه‌دهنده خدمات لابراتوار دیجیتال دندانسازی، اسکن داخل دهانی، میلینگ سنتری و درمان الاینر شفاف در اسلامشهر و قزوین — همراه با لیست قیمت و نمونه کار.',
+    'description' => 'EXOLAB ارائه‌دهنده خدمات لابراتوار دیجیتال دندانسازی، اسکن داخل دهانی، میلینگ سنتری و درمان الاینر شفاف در اسلامشهر و قزوین — همراه با معرفی خدمات و نمونه کار.',
     'keywords'    => 'لابراتوار دیجیتال دندانسازی, اسکن داخل دهانی, میلینگ سنتری, الاینر شفاف, ارتودنسی نامرئی, لابراتوار دندانسازی اسلامشهر, لابراتوار دندانسازی قزوین, CAD CAM دندانپزشکی, زیرکونیا, لمینیت ای مکس, اگزولب, EXOLAB',
 ];
 
@@ -76,7 +76,7 @@ require_once __DIR__ . '/panel/db.php';
 require_once __DIR__ . '/includes/helpers.php';
 require_once __DIR__ . '/includes/public_bootstrap.php';
 
-$prices = getPrices();
+$services = getPrices();
 $works  = getPortfolioWorks();
 ?>
 <!DOCTYPE html>
@@ -230,22 +230,38 @@ $works  = getPortfolioWorks();
             </div>
         </div>
     </section>
-    <section id="prices" class="section alt">
+    <section id="services-list" class="section alt">
         <div class="container">
-            <h2>لیست قیمت</h2>
-            <p>لیست قیمت‌ها از پایگاه داده خوانده می‌شود تا مدیر سایت بتواند به راحتی آن را ویرایش کند.</p>
-            <?php if (count($prices) === 0): ?>
-                <p class="empty">هنوز قیمت ثبت نشده است. لطفاً در پنل مدیریت اضافه کنید.</p>
+            <h2>خدمات قابل ارائه</h2>
+            <p style="text-align: center; margin-bottom: 32px; line-height:2;">
+                فهرست خدمات لابراتوار دیجیتال اگزولب — برای مشاهدهٔ توضیحات کامل هر خدمت، روی عنوان آن کلیک کنید.
+            </p>
+            <?php if (count($services) === 0): ?>
+                <p class="empty">هنوز خدمتی برای نمایش ثبت نشده است.</p>
             <?php else: ?>
-                <div class="price-grid">
-                    <?php foreach ($prices as $item): ?>
-                        <article class="price-card">
-                            <h3><?= htmlspecialchars($item['title']) ?></h3>
-                            <p><?= nl2br(htmlspecialchars($item['description'])) ?></p>
-                            <span class="price"><?= formatAmountToman($item['price']) ?></span>
+                <div class="grid">
+                    <?php foreach ($services as $item):
+                        $svcDesc = trim(preg_replace('/\s+/u', ' ', strip_tags((string) ($item['description'] ?? ''))));
+                        if (function_exists('mb_strlen') && function_exists('mb_substr') && mb_strlen($svcDesc, 'UTF-8') > 170) {
+                            $svcDesc = mb_substr($svcDesc, 0, 170, 'UTF-8') . '…';
+                        }
+                    ?>
+                        <article class="card">
+                            <h3>
+                                <a href="<?= public_url('pages/service.php?id=' . (int) $item['id']) ?>" style="color:inherit; text-decoration:none;">
+                                    <?= htmlspecialchars((string) $item['title']) ?>
+                                </a>
+                            </h3>
+                            <p style="color:#475569; line-height:1.9;"><?= htmlspecialchars($svcDesc) ?></p>
+                            <p style="margin:0;">
+                                <a class="btn" href="<?= public_url('pages/service.php?id=' . (int) $item['id']) ?>">جزئیات خدمت</a>
+                            </p>
                         </article>
                     <?php endforeach; ?>
                 </div>
+                <p style="text-align:center; margin-top:24px;">
+                    <a class="btn" href="<?= public_url('pages/services.php') ?>">مشاهدهٔ همهٔ خدمات</a>
+                </p>
             <?php endif; ?>
         </div>
     </section>
@@ -281,7 +297,7 @@ $works  = getPortfolioWorks();
                 <ul class="teaser-points">
                     <li><strong>۵ مرحله‌ی همکاری</strong>از ارسال عکس تا ویزیت هر دو هفته، همه‌چیز شفاف و زمان‌بندی‌شده.</li>
                     <li><strong>کیس‌های مناسب و نامناسب</strong>راهنمای انتخاب بیمار برای موفقیت بیشتر درمان.</li>
-                    <li><strong>هزینه‌های همکاری</strong>قیمت طرح درمان و هر عدد الاینر، به‌روز از لیست رسمی.</li>
+                    <li><strong>هزینه‌های همکاری</strong>قیمت طرح درمان و هر عدد الاینر پس از ورود به پنل در صفحهٔ «لیست قیمت» قابل مشاهده است.</li>
                     <li><strong>پرسش‌های متداول</strong>پاسخ به ابهامات رایج دندانپزشکان پیش از شروع.</li>
                 </ul>
                 <a class="btn" href="<?= public_url('pages/aligner.php') ?>">جزئیات کامل الاینر شفاف</a>
@@ -353,8 +369,8 @@ $works  = getPortfolioWorks();
 </main>
 <?php
 // ─── داده ساخت‌یافته (Schema.org / JSON-LD) برای نمایش بهتر در نتایج جستجوی گوگل ───
-// توجه: قیمت‌ها و FAQ الاینر به صفحه‌ی مستقل pages/aligner.php منتقل شده‌اند و اسکیمای
-// کامل آنجا قرار دارد. اینجا فقط موجودیت سازمان/کسب‌وکار محلی اعلام می‌شود.
+// توجه: FAQ الاینر به صفحه‌ی مستقل pages/aligner.php منتقل شده و اسکیمای
+// کامل آنجا قرار دارد. قیمت‌ها در سایت عمومی نمایش داده نمی‌شوند (فقط پس از ورود).
 $canonical = public_url('index.php');
 $PAGE['schema'] = [
     '@context' => 'https://schema.org',

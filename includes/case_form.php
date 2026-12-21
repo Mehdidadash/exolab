@@ -137,7 +137,7 @@ if (!function_exists('renderCaseForm')) {
             <input type="hidden" name="id" id="case-id"<?= $valAttr('id') ?>>
             <input type="hidden" name="_csrf_token" value="<?= $esc($csrf) ?>">
             <input type="hidden" name="parent_id" id="case-parent-id"<?= $valAttr('parent_id') ?>>
-            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:10px;">
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
                 <?php if ($isDoctor): ?>
                 <input type="hidden" id="case-type" name="case_type" value="doctor">
                 <input type="hidden" id="case-doctor-id" name="doctor_id" value="<?= (int) ($user['id'] ?? 0) ?>">
@@ -238,12 +238,8 @@ if (!function_exists('renderCaseForm')) {
                                 <label for="case-outsourced-qty"><?= field_icon('hashtag') ?> تعداد برون‌سپاری</label>
                                 <input type="number" id="case-outsourced-qty" name="outsourced_qty" min="0" step="1"<?= $valAttr('outsourced_qty', '0') ?>>
                             </div>
-                            <div style="width:130px;">
-                                <label for="case-outsourced-rate"><?= field_icon('money') ?> نرخ (تومان)</label>
-                                <input type="number" id="case-outsourced-rate" name="outsourced_rate" min="0" step="1" placeholder="خودکار از نرخ‌ها"<?= $valAttr('outsourced_rate') ?>>
-                            </div>
                         </div>
-                        <small style="display:block; color:#525252; margin-top:6px;">با انتخاب لابراتوار و خدمت، نرخ اختصاصی آن‌ها به‌صورت خودکار وارد می‌شود. اگر نرخی ثبت نشده باشد، می‌توانید به‌صورت دستی وارد کنید.</small>
+                        <small style="display:block; color:#525252; margin-top:6px;">با انتخاب لابراتوار و خدمت، نرخ اختصاصی آن‌ها به‌صورت خودکار در فیلد «فی برونسپاری با لابراتوار همکار» وارد می‌شود. اگر نرخی ثبت نشده باشد، می‌توانید به‌صورت دستی وارد کنید.</small>
                     </div>
                 </div>
                 <?php endif; ?>
@@ -347,6 +343,13 @@ if (!function_exists('renderCaseForm')) {
                     <small id="case-price-note" style="display:none; color:#0369a1; background:#e0f2fe; border-radius:6px; padding:4px 8px; margin-top:6px; line-height:1.9;"></small>
                 </div>
                 <?php if (!$isExternalViewer): ?>
+                <?php // «فی برونسپاری بین ما و لابراتوار همکار» — برای lab_in/lab_out و برون‌سپاری جانبی
+                      // قابل ویرایش است و مقدارش از دیتابیس / نرخ‌های ثبت‌شده خوانده می‌شود. ?>
+                <div class="form-group" id="case-lab-fee-group" style="display:none; min-width:0; max-width:210px; border:1px solid #fde68a; background:#fffdf5; border-radius:8px; padding:8px 10px;">
+                    <label for="case-outsourced-rate" id="case-lab-fee-label"><?= field_icon('money') ?> فی لابراتوار همکار (تومان)</label>
+                    <input type="number" id="case-outsourced-rate" name="outsourced_rate" min="0" step="1" placeholder="خودکار از نرخ‌ها" style="width:100%; max-width:150px;"<?= $valAttr('outsourced_rate') ?>>
+                    <small id="case-lab-fee-note" style="display:block; color:#525252; margin-top:4px; font-size:.78rem; line-height:1.6;"></small>
+                </div>
                 <div class="form-group" id="case-design-fee-group">
                     <label for="case-design-fee"><?= field_icon('pen-ruler') ?> فی طراحی (تومان)</label>
                     <input type="number" id="case-design-fee" name="design_fee" step="1" min="0"<?= $valAttr('design_fee', '0') ?>>
@@ -362,44 +365,34 @@ if (!function_exists('renderCaseForm')) {
                     <input type="text" id="case-received-date" name="received_date" placeholder="۱۴۰۳/۰۱/۰۱" style="cursor:pointer;"<?= $valAttr('received_date') ?>>
                 </div>
                 <?php endif; ?>
-                <?php // ── درخواست کست از طراح ──
-                // کیس‌هایی که برای طراحی به «کست/مدل» نیاز دارند؛ طراح در لیست کیس‌ها
-                // نشان «کست» می‌بیند و می‌تواند فقط کیس‌های درخواست‌کست‌دار را فیلتر کند.
-                // کاربران بیرونی (پزشک/کلینیک/لابراتوار) این فیلد را نمی‌بینند. ?>
+                <?php // ── درخواست کست و فوری (یک ردیف) ──
+                // کاربران بیرونی (پزشک/کلینیک/لابراتوار) این فیلدها را نمی‌بینند. ?>
                 <?php if (!$isExternalViewer || $isDoctor): ?>
-                <div class="form-group" id="case-cast-group" style="grid-column:1/-1; border:1px solid #ddd6fe; border-radius:8px; background:#faf5ff; padding:10px 12px;">
-                    <?php // ⚠️ ورودیِ پنهانِ «۰» قبل از چک‌باکس: اگر کاربر تیک را بردارد،
-                    // مرورگر هیچ مقداری نمی‌فرستد و سرور «فیلد نبوده» را «تغییر نده» تفسیر
-                    // می‌کند. با این ورودی، مقدار همیشه ارسال می‌شود (۰ = لغو درخواست). ?>
-                    <input type="hidden" name="case_cast_requested" value="0">
-                    <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-weight:700; color:#5b21b6; margin:0;">
-                        <input type="checkbox" id="case-cast-requested" name="case_cast_requested" value="1" style="width:auto; margin-top:3px;"<?= $chkAttr('case_cast_requested') ?>>
-                        <span>
-                            🦷 درخواست کست از طراح
-                            <small style="display:block; font-weight:400; color:#6b7280; margin-top:2px;">
-                                اگر این کیس به کست/مدل نیاز دارد آن را تیک بزنید؛ طراحِ کیس در لیست کیس‌ها نشان «کست» می‌بیند و اعلان دریافت می‌کند.
-                            </small>
-                        </span>
-                    </label>
-                </div>
-                <?php endif; ?>
-                <?php // ── فوری (اولویتِ طراحی) ──
-                // کیسِ فوری با نشانِ 🔥 در ستونِ اولِ جدول و در صفحهٔ کیس دیده می‌شود؛
-                // طراح از همان نشان متوجه می‌شود این کار باید اول انجام شود.
-                // کاربران بیرونی (پزشک/کلینیک/لابراتوار) این فیلد را نمی‌بینند. ?>
-                <?php if (!$isExternalViewer || $isDoctor): ?>
-                <div class="form-group" id="case-urgent-group" style="grid-column:1/-1; border:1px solid #fecaca; border-radius:8px; background:#fff1f2; padding:10px 12px;">
-                    <?php // ورودیِ پنهانِ «۰» قبل از چک‌باکس تا برداشتنِ تیک هم به سرور برسد (۰ = لغو فوریت) ?>
-                    <input type="hidden" name="is_urgent" value="0">
-                    <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-weight:700; color:#b91c1c; margin:0;">
-                        <input type="checkbox" id="case-urgent" name="is_urgent" value="1" style="width:auto; margin-top:3px;"<?= $chkAttr('is_urgent') ?>>
-                        <span>
-                            🔥 فوری
-                            <small style="display:block; font-weight:400; color:#6b7280; margin-top:2px;">
-                                این کیس در اولویتِ طراحی قرار می‌گیرد؛ طراح نشانِ «فوری» را در ستون اولِ لیست کیس‌ها و در صفحهٔ کیس می‌بیند.
-                            </small>
-                        </span>
-                    </label>
+                <div style="grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
+                    <div class="form-group" id="case-cast-group" style="min-width:0; border:1px solid #ddd6fe; border-radius:8px; background:#faf5ff; padding:8px 10px; margin:0;">
+                        <?php // ⚠️ ورودیِ پنهانِ «۰» قبل از چک‌باکس: اگر کاربر تیک را بردارد،
+                        // مرورگر هیچ مقداری نمی‌فرستد و سرور «فیلد نبوده» را «تغییر نده» تفسیر
+                        // می‌کند. با این ورودی، مقدار همیشه ارسال می‌شود (۰ = لغو درخواست). ?>
+                        <input type="hidden" name="case_cast_requested" value="0">
+                        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-weight:700; color:#5b21b6; margin:0;">
+                            <input type="checkbox" id="case-cast-requested" name="case_cast_requested" value="1" style="width:auto; margin-top:3px;"<?= $chkAttr('case_cast_requested') ?>>
+                            <span>
+                                🦷 درخواست کست از طراح
+                                <small style="display:block; font-weight:400; color:#6b7280; margin-top:2px;">این کیس به کست/مدل نیاز دارد.</small>
+                            </span>
+                        </label>
+                    </div>
+                    <div class="form-group" id="case-urgent-group" style="min-width:0; border:1px solid #fecaca; border-radius:8px; background:#fff1f2; padding:8px 10px; margin:0;">
+                        <?php // ورودیِ پنهانِ «۰» قبل از چک‌باکس تا برداشتنِ تیک هم به سرور برسد (۰ = لغو فوریت) ?>
+                        <input type="hidden" name="is_urgent" value="0">
+                        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-weight:700; color:#b91c1c; margin:0;">
+                            <input type="checkbox" id="case-urgent" name="is_urgent" value="1" style="width:auto; margin-top:3px;"<?= $chkAttr('is_urgent') ?>>
+                            <span>
+                                🔥 فوری
+                                <small style="display:block; font-weight:400; color:#6b7280; margin-top:2px;">این کیس در اولویت طراحی باشد.</small>
+                            </span>
+                        </label>
+                    </div>
                 </div>
                 <?php endif; ?>
                 <?php if ($isDoctor): ?>
@@ -444,10 +437,10 @@ if (!function_exists('renderCaseForm')) {
                     <div id="cf-groups"></div>
                     <button type="button" id="cf-add-group" class="btn" style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0;">＋ افزودن گروه فایل دیگر</button>
                     <div id="cf-formats" style="margin-top:8px; font-size:.8rem; color:#64748b; line-height:1.8;">
-                        فرمت‌های مجاز: <b>STL، PLY، STP، STEP، OBJ، 3MF</b> (اسکن/مدل سه‌بعدی) ·
+                        فرمت‌های مجاز: <b>STL، PLY، XYZ، STP، STEP، OBJ، MTL، 3MF</b> (اسکن/مدل سه‌بعدی) ·
                         <b>matrix4، dentalProject، iftScan، constructionInfo، DCM، DICOM</b> (فایل دستگاهٔ اسکن) ·
                         <b>JPG، JPEG، PNG، GIF، WEBP، BMP</b> (تصویر) ·
-                        <b>RAR، ZIP</b> (بایگانی) · <b>PDF</b> · <b>TXT، XML، HTML</b>
+                        <b>RAR، ZIP</b> (بایگانی) · <b>PDF</b> · <b>TXT، XML، JSON، HTML</b>
                     </div>
                     <div id="case-files-progress" style="display:none; margin-top:10px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; font-size:.82rem; color:#333; margin-bottom:4px;">

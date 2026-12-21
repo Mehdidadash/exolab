@@ -24,6 +24,9 @@ if (empty($sessionToken) || !hash_equals($sessionToken, $token)) {
     exit;
 }
 
+// قفلِ نشست را آزاد کن (آپلودِ بزرگ نباید بقیهٔ درخواست‌ها را بلاک کند)
+panel_close_session_early();
+
 $user = current_user();
 $caseId = !empty($_POST['case_id']) ? (int) $_POST['case_id'] : null;
 
@@ -73,15 +76,11 @@ $uploadFileType = trim((string) ($_POST['file_type'] ?? ''));
 if ($uploadFileType !== '' && !in_array($uploadFileType, array_keys(caseFileTypeConfig()['options']), true)) {
     $uploadFileType = '';
 }
-// نوع «خام» را هم برای نام‌گذاریِ پوشه‌ای می‌پذیریم (نام پوشه_شماره کیس_نام پوشه)
-$isRawFolderUpload = ($hasFolderFiles && $folderName !== null && $folderName !== ''
-    && ($uploadFileType === '' || $uploadFileType === 'raw_scan'));
+// فایل‌های خام (پوشه‌ای یا تکی) پیشوند نمی‌گیرند تا نامشان دست‌نخورده بماند
+// (نرم‌افزارهای طراحی رنگ/بافت را با نامِ نسبیِ فایل‌های همراه پیدا می‌کنند).
 $namingPrefix = '';
 if ($caseId && $uploadFileType !== '') {
     $namingPrefix = caseFilePrefixForUpload($caseId, $uploadFileType, $folderName, $hasFolderFiles);
-} elseif ($caseId && $isRawFolderUpload) {
-    // بدون انتخاب نوع فایل، ولی آپلود پوشه‌ای → پیشوندِ «نام پوشه_شماره کیس_نام پوشه»
-    $namingPrefix = caseFolderFilePrefix($folderName, (int) $caseId);
 }
 
 // فقط فایل‌های سالم
@@ -94,9 +93,9 @@ if (empty($files)) {
     exit;
 }
 
-$allowed = ['zip', 'rar', 'pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'stl', 'ply', 'stp', 'step', 'obj', '3mf',
+$allowed = ['zip', 'rar', 'pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'stl', 'ply', 'xyz', 'stp', 'step', 'obj', 'mtl', '3mf',
     // فایل‌های خروجیِ دستگاه‌های اسکن
-    'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml',
+    'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml', 'json',
     // گزارش/طراحی HTML (هنگام نمایش به‌صورت متن سرو می‌شود تا اسکریپت اجرا نشود)
     'html', 'htm'];
 foreach ($files as $f) {

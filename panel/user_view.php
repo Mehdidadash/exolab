@@ -18,8 +18,10 @@ if (!$targetUser) {
 }
 
 $isDesigner = ($user['role'] === 'designer');
-// مدیر شعبه هم می‌تواند نمایهٔ کاربرانِ شعبهٔ خودش را ببیند.
+// مدیر شعبه نمایهٔ کاربرانِ شعبهٔ خودش و «طراحانِ سراسری» (مثل طراح پیش‌فرض) را می‌بیند؛
+// سایر نقش‌ها به رابطه با کیس یا نمایهٔ خودشان محدودند.
 $canAccess = has_role('admin')
+    || can_view_target_user($targetUser)
     || (function_exists('can_manage_target_user') && can_manage_target_user($targetUser))
     || ($isDesigner && designerCanAccessUser((int) $targetUser['id']))
     || (has_role('doctor') && (int) $targetUser['id'] === (int) $user['id'])
@@ -43,6 +45,33 @@ panel_layout_start('نمایه کاربر: ' . $targetUser['full_name']);
         <p style="margin:4px 0;"><strong>تلفن:</strong> —</p>
     <?php endif; ?>
     <p style="margin:4px 0;"><strong>وضعیت:</strong> <?= $targetUser['active'] ? 'فعال' : 'غیرفعال' ?></p>
+    <?php if (!empty($targetUser['is_designer']) || !empty($targetUser['is_design_manager'])): ?>
+        <?php
+        // سلسله‌مراتبِ طراحی: نوعِ طراح، مدیرِ او و زیرمجموعه‌هایش (برای مدیر شعبه/مدیر کل).
+        $tvSubIds = getSubDesignerIds((int) $targetUser['id']);
+        $tvManagerName = designManagerName((int) $targetUser['id']);
+        ?>
+        <p style="margin:4px 0;"><strong>نوع طراح:</strong>
+            <?= !empty($targetUser['is_design_manager']) ? 'مدیر طراح' : 'طراح' ?>
+        </p>
+        <?php if ($tvManagerName !== ''): ?>
+            <p style="margin:4px 0;"><strong>مدیر طراح:</strong> <?= htmlspecialchars($tvManagerName) ?></p>
+        <?php endif; ?>
+        <?php if ($tvSubIds): ?>
+            <p style="margin:4px 0;"><strong>طراحانِ زیرمجموعه:</strong>
+                <?php
+                $tvNames = [];
+                foreach ($tvSubIds as $sid) {
+                    $nm = db()->prepare('SELECT full_name FROM users WHERE id = ? LIMIT 1');
+                    $nm->execute([$sid]);
+                    $v = $nm->fetchColumn();
+                    if ($v !== false) $tvNames[] = (string) $v;
+                }
+                echo htmlspecialchars(implode('، ', $tvNames));
+                ?>
+            </p>
+        <?php endif; ?>
+    <?php endif; ?>
     <?php if (!empty($targetUser['notes'])): ?>
         <p style="margin:4px 0;"><strong>یادداشت:</strong> <?= htmlspecialchars($targetUser['notes']) ?></p>
     <?php endif; ?>

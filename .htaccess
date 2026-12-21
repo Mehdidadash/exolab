@@ -38,12 +38,21 @@ RedirectMatch 404 /\..*$
     RewriteRule ^guide_media\.php$       pages/guide_media.php       [L,QSA]
     RewriteRule ^photography-guide\.php$ pages/photography-guide.php [L,QSA]
     RewriteRule ^aligner\.php$           pages/aligner.php           [L,QSA]
+    RewriteRule ^services\.php$          pages/services.php          [L,QSA]
+    RewriteRule ^service\.php$           pages/service.php           [L,QSA]
+    RewriteRule ^prices\.php$            pages/prices.php            [L,QSA]
 
     # URL تمیز صفحه‌های ثبت‌شده در پوشه‌ی pages/
     #   /photography-guide  →  pages/photography-guide.php
     #   /aligner            →  pages/aligner.php
+    #   /services           →  pages/services.php
+    #   /prices             →  pages/prices.php (فقط کاربران واردشده)
+    #   /service/12         →  pages/service.php?id=12
     # فقط نام‌های فهرست‌شده مجاز است تا مسیرهای ناشناخته ۴۰۴ بمانند.
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule ^(photography-guide|aligner)/?$ pages/$1.php [L,QSA]
+    RewriteRule ^(photography-guide|aligner|services|prices)/?$ pages/$1.php [L,QSA]
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^service/([0-9]+)/?$ pages/service.php?id=$1 [L,QSA]
 </IfModule>

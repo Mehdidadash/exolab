@@ -21,7 +21,6 @@ if (!$up || (int) $up['user_id'] !== (int) $user['id']) {
     header('Location: uploads.php?error=forbidden');
     exit;
 }
-
 $path = resolve_upload_path('user/' . $up['filename']);
 if (file_exists($path)) {
     @unlink($path);

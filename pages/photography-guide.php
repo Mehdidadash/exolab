@@ -88,7 +88,7 @@ $faqs = [
 ];
 
 // ─── خدمات مرتبط (از رجیستری مرکزی) ───
-$relatedKeys = ['aligner', 'scanner-guide', 'prices', 'contact'];
+$relatedKeys = ['aligner', 'scanner-guide', 'services', 'contact'];
 
 // ─── داده ساخت‌یافته (JSON-LD) ───
 $canonical = public_url('pages/photography-guide.php');

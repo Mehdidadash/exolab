@@ -28,6 +28,13 @@ $clinic_id = !empty($_POST['clinic_id']) ? (int) $_POST['clinic_id'] : null;
 $clinicIdsPosted = (isset($_POST['clinic_ids']) && is_array($_POST['clinic_ids'])) ? array_map('intval', $_POST['clinic_ids']) : [];
 $clinicIdsPosted = array_values(array_filter(array_unique($clinicIdsPosted), function ($v) { return $v > 0; }));
 $is_designer = !empty($_POST['is_designer']) ? 1 : 0;
+// ─── سلسله‌مراتب طراحی ───
+// is_design_manager: این کاربر «مدیر طراح» است.
+// design_manager_id: این طراح زیرمجموعهٔ کدام مدیر طراح است.
+// هر دو فقط برای کاربرانِ «طراح» معنی دارند (پزشک/کلینیک نمی‌توانند مدیر طراح باشند).
+$is_design_manager = (!empty($_POST['is_design_manager']) && ($is_designer || $role === 'designer')) ? 1 : 0;
+$design_manager_id = (!empty($_POST['design_manager_id']) && ($is_designer || $role === 'designer')) ? (int) $_POST['design_manager_id'] : null;
+if ($design_manager_id !== null && $design_manager_id <= 0) $design_manager_id = null;
 
 // ─── محدودهٔ شعبه ───
 $existingUser = null;
@@ -41,12 +48,21 @@ if ($id) {
     }
 }
 if (!$isRoot) {
-    // مدیر شعبه: فقط کاربرانِ شعبهٔ خودش، و فقط با نقش‌های مجاز
-    if ($id && !can_manage_target_user($existingUser)) {
+    // مدیر شعبه: تنظیماتِ همهٔ کاربران را می‌تواند ویرایش کند (به‌جز مدیر سیستم/مدیر شعبه).
+    if ($id && !can_edit_target_user($existingUser)) {
         header('Location: users.php?error=not_allowed');
         exit;
     }
+    // شعبه: کاربرِ جدید → شعبهٔ خودِ مدیر. ویرایش → شعبهٔ کاربر حفظ می‌شود
+    // (اگر کاربرِ شعبهٔ دیگری/سراسری باشد، نباید با ویرایشِ تنظیمات به شعبهٔ مدیر منتقل شود).
     $branch_id = $myBranchId;
+    if ($id && $existingUser) {
+        $existingBranch = $existingUser['branch_id'] ?? null;
+        $existingBranch = ($existingBranch === null || $existingBranch === '') ? null : (int) $existingBranch;
+        if ($existingBranch !== ($myBranchId === null ? null : (int) $myBranchId)) {
+            $branch_id = $existingBranch;
+        }
+    }
 } else {
     $branch_id = isset($_POST['branch_id']) && $_POST['branch_id'] !== '' ? (int) $_POST['branch_id'] : null;
 }
@@ -120,6 +136,33 @@ if ($id) {
 }
 
 audit_log_save('user', $savedId, 'کاربر');
+
+// ─── سلسله‌مراتب طراحی (مدیر طراح / مدیرِ این طراح) ───
+if ($savedId > 0) {
+    try {
+        // کاربر نمی‌تواند مدیرِ خودش باشد
+        if ($design_manager_id !== null && $design_manager_id === (int) $savedId) {
+            $design_manager_id = null;
+        }
+        // فقط کاربری که واقعاً «مدیر طراح» است می‌تواند مدیرِ طراحِ دیگری باشد
+        if ($design_manager_id !== null) {
+            $chkMgr = db()->prepare('SELECT 1 FROM users WHERE id = ? AND is_design_manager = 1 LIMIT 1');
+            $chkMgr->execute([$design_manager_id]);
+            if (!$chkMgr->fetchColumn()) $design_manager_id = null;
+        }
+        db()->prepare('UPDATE users SET is_design_manager = ?, design_manager_id = ? WHERE id = ?')
+            ->execute([$is_design_manager, $design_manager_id, (int) $savedId]);
+
+        // اگر پرچمِ «مدیر طراح» برداشته شد، زیرمجموعه‌ها هم آزاد شوند
+        // (وگرنه به مدیری اشاره می‌کنند که دیگر مدیر نیست).
+        if (!$is_design_manager) {
+            db()->prepare('UPDATE users SET design_manager_id = NULL WHERE design_manager_id = ?')
+                ->execute([(int) $savedId]);
+        }
+    } catch (Throwable $e) {
+        // ستون‌ها ممکن است روی دیتابیس قدیمی هنوز ساخته نشده باشند
+    }
+}
 
 // ─── عضویت‌های کلینیکی (چند کلینیک) ───
 // فقط برای پزشکان معنی دارد؛ کلینیک اصلی در users.clinic_id و بقیه در user_clinics ذخیره می‌شوند.

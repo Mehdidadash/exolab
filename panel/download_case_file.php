@@ -13,6 +13,9 @@ if (!$fileId) {
 
 $user = current_user();
 
+// قفلِ نشست را آزاد کن (ارسالِ فایل ممکن است طولانی باشد)
+panel_close_session_early();
+
 // Fetch file record
 $stmt = db()->prepare('SELECT cf.*, c.doctor_id, c.lab_id, c.outsourced_lab_id, c.designer_id FROM case_files cf JOIN cases c ON cf.case_id = c.id WHERE cf.id = ?');
 $stmt->execute([$fileId]);
@@ -52,6 +55,11 @@ if (!$isAdmin) {
 if (!$allowed && caseFileAccessibleViaLinks($fileId, $user)) {
     $allowed = true;
 }
+// حریم خصوصیِ طراحان: فایلِ آپلودشده توسط «طراحِ دیگر» دانلود نمی‌شود
+// (مگر هم‌تیمی/مدیر باشد یا دسترسیِ صریح مدیر شعبه/ادمین داشته باشد).
+if ($allowed && !canSeeDesignerFile('case_file', (int) $file['id'], (int) ($file['uploader_id'] ?? 0), $user)) {
+    $allowed = false;
+}
 if (!$allowed) {
     http_response_code(403);
     die('دسترسی غیرمجاز');
@@ -59,7 +67,12 @@ if (!$allowed) {
 
 $caseId = $file['case_id'];
 $filename = $file['filename'];
-$originalName = $file['original_name'];
+// نامِ دانلود: فایل خام → نامِ اصلی (بدونِ پیشوند) | طراحی نهایی → با پیشوندِ نام‌گذاری
+$isDesignFile = caseFileIsDesign($file['file_type'] ?? null, $file['original_name'] ?? null);
+$originalName = caseFileDownloadName($file['original_name'] ?? null, (int) $caseId, $file['rel_path'] ?? null, $isDesignFile);
+if ($originalName === '') {
+    $originalName = (string) ($file['original_name'] ?? $filename);
+}
 $filePath = resolve_upload_path('cases/' . $caseId . '/' . $filename);
 
 if (!file_exists($filePath)) {

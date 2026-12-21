@@ -689,6 +689,10 @@ function caseDownloadBaseName(int $caseId, ?string $folderName = null): string
     if ($folder !== '' && caseIsMachineFolderName($folder)) {
         $folder = '';
     }
+    // پوشه‌ای که خودش با «شماره کیس_» شروع می‌شود (خروجیِ قاعدهٔ قبلیِ نام‌گذاری) تکراری است
+    if ($folder !== '' && preg_match('/^' . $caseId . '[_-]/', $folder)) {
+        $folder = '';
+    }
     $folder = trim($folder, '-_.');
     $folder = caseShortenLabel($folder, 20);
 
@@ -853,12 +857,16 @@ function caseFolderFilePrefix(string $folderName, int $caseId): string
  *
  * قواعدِ نام‌گذاری:
  *   • نوع «طراحی نهایی»          → {شماره کیس}_{سایه}_{بیمار}_{قبض}_{نام فایل}
- *   • فایلِ خام داخل پوشه        → {نام پوشه}_{شماره کیس}_{نام پوشه}_{نام فایل}
- *   • فایلِ خام تکی (بدون پوشه)  → بدون پیشوند (نام اصلی حفظ می‌شود)
+ *   • فایلِ خام (پوشه‌ای یا تکی)  → **بدون پیشوند** (نام اصلی حفظ می‌شود)
+ *
+ * ⚠️ چرا فایل‌های خام دیگر پیشوند نمی‌گیرند (۲۰۲۶-۱۱-۲۹):
+ *   نرم‌افزارهای طراحی (exocad و…) بافت/رنگ را با **نام و مسیر نسبیِ** فایل‌های همراه
+ *   (jpg/bmt) پیدا می‌کنند. با تغییرِ نامِ فایلِ خام داخل پوشه، رنگِ مدل‌های PLY/OBJ
+ *   لود نمی‌شد. پس فقط «نامِ پوشه» (و نامِ ZIP) طبق قاعده تغییر می‌کند، نه نامِ فایل‌ها.
  *
  * @param int         $caseId     شناسهٔ کیس
  * @param string|null $fileType   نوع فایل ('final_design' / 'raw_scan' / …)
- * @param string|null $folderName نام پوشهٔ ریشه (برای فایل‌های داخل پوشه)
+ * @param string|null $folderName نام پوشهٔ ریشه (برای سازگاری با فراخوانی‌های قبلی)
  * @param bool        $isInFolder آیا فایل عضو یک پوشهٔ آپلودشده است؟
  * @return string پیشوند آماده (یا '' اگر نام‌گذاری لازم نیست)
  */
@@ -872,11 +880,8 @@ function caseFilePrefixForUpload(int $caseId, ?string $fileType, ?string $folder
         return $row ? caseFileNamingPrefix($row) : '';
     }
 
-    // فایل‌های خامِ داخل پوشه: «نام پوشه_شماره کیس_نام پوشه»
-    if ($isInFolder && $folderName !== null && $folderName !== '') {
-        return caseFolderFilePrefix((string) $folderName, $caseId);
-    }
-
+    // فایل‌های خام (پوشه‌ای یا تکی): نامِ اصلی حفظ می‌شود
+    // (نامِ پوشه/فایلِ ZIP طبق قاعده تغییر می‌کند، نه نامِ فایلِ داخل آن)
     return '';
 }
 
@@ -899,6 +904,124 @@ function caseFileDisplayName(int $caseId, string $fileName, ?string $fileType, b
         return uniqueCaseFileName($caseId, $fileName);
     }
     return uniqueCaseFileName($caseId, addCaseFilePrefix(basename($fileName), $prefix));
+}
+
+/**
+ * پیشوندِ نام‌گذاریِ «طراحی نهایی» برای یک کیس (با کش — چون در ساخت ZIP برای هر فایل صدا زده می‌شود).
+ * همان خروجیِ `caseFileNamingPrefix()` روی ردیفِ همان کیس.
+ */
+function caseFileNamingPrefixForCase(int $caseId): string
+{
+    static $cache = [];
+    if (array_key_exists($caseId, $cache)) {
+        return $cache[$caseId];
+    }
+    $prefix = '';
+    if ($caseId > 0) {
+        try {
+            $st = db()->prepare('SELECT id, patient_name, shade, receipt_number FROM cases WHERE id = ? LIMIT 1');
+            $st->execute([$caseId]);
+            $row = $st->fetch();
+            if ($row) {
+                $prefix = caseFileNamingPrefix($row);
+            }
+        } catch (\Throwable $e) {
+            $prefix = '';
+        }
+    }
+    return $cache[$caseId] = $prefix;
+}
+
+/**
+ * آیا این فایل «طراحی نهایی» است؟ (برای تصمیمِ نام‌گذاری هنگام دانلود)
+ * قاعده: `file_type = final_design`؛ و فایل‌های قدیمیِ بدونِ نوع که `rar` هستند.
+ */
+function caseFileIsDesign(?string $fileType, ?string $originalName = null): bool
+{
+    $t = trim((string) $fileType);
+    if ($t === 'final_design') {
+        return true;
+    }
+    if ($t === '') {
+        return strtolower((string) pathinfo((string) $originalName, PATHINFO_EXTENSION)) === 'rar';
+    }
+    return false;
+}
+
+/**
+ * ★ نامِ فایل برای «دانلود» ★
+ *
+ * قاعده (خواستهٔ کاربر ۲۰۲۶-۱۱-۲۹ + اصلاح ۲۰۲۶-۱۲-۰۱):
+ *   • فایل‌های **خام**: نامِ اصلی حفظ می‌شود و پیشوندهای خودکار حذف می‌شوند — چون
+ *     نرم‌افزارهایی مثل exocad بافت/رنگِ مدل (PLY/OBJ/…) را با نام و مسیرِ نسبیِ
+ *     فایل‌های همراه پیدا می‌کنند.
+ *   • فایل‌های **طراحی نهایی**: نام **نباید** دست‌نخورده باشد؛ پیشوندِ نام‌گذاری
+ *     ({شماره کیس}_{سایه}_{بیمار}_{قبض}) باید سرِ جایش بماند (و اگر نبود اضافه شود).
+ *
+ * @param string|null $storedName        نامِ ذخیره‌شده (`original_name`)
+ * @param int|null    $caseId            شناسهٔ کیس
+ * @param string|null $relPath           مسیر نسبی فایل داخل درخت (برای حذفِ دقیقِ پیشوندِ پوشه)
+ * @param bool        $keepDesignPrefix  true = فایل «طراحی نهایی» است ⇒ پیشوندِ طراحی حفظ/تأمین شود
+ */
+function caseFileDownloadName(?string $storedName, ?int $caseId = null, ?string $relPath = null, bool $keepDesignPrefix = false): string
+{
+    $name = basename(trim((string) $storedName));
+    if ($name === '') {
+        return '';
+    }
+
+    // ۱) حذفِ دقیقِ پیشوندِ پوشه بر اساس rel_path
+    $root = null;
+    if ($relPath !== null && trim($relPath) !== '') {
+        $root = relPathRoot($relPath)['root'] ?? null;
+    }
+    if ($root !== null && $root !== '' && $caseId !== null && $caseId > 0) {
+        $prefix = caseFolderFilePrefix($root, (int) $caseId);
+        if ($prefix !== '') {
+            $withSep = $prefix . '_';
+            $len = mb_strlen($withSep);
+            if (mb_strlen($name) > $len && mb_substr($name, 0, $len) === $withSep) {
+                $name = mb_substr($name, $len);
+            }
+        }
+    }
+
+    // ۲) حالتِ عمومی (فایل‌های قدیمی‌ای که rel_path ندارند): {پوشه}_{شماره کیس}_{پوشه}_{نام اصلی}
+    if (preg_match('/^(.{1,150}?)_(\d{1,10})_\1_(.+)$/u', $name, $m) && $m[3] !== '') {
+        $name = $m[3];
+    }
+
+    // ── طراحی نهایی: پیشوند باید بماند (و اگر نبود، اضافه شود) ──
+    if ($keepDesignPrefix) {
+        $prefix = ($caseId !== null && $caseId > 0) ? caseFileNamingPrefixForCase((int) $caseId) : '';
+        return $prefix !== '' ? addCaseFilePrefix($name, $prefix) : $name;
+    }
+
+    // ۳) فایلِ خام: پیشوندِ «طراحی نهایی» هم حذف می‌شود
+    $candidates = [];
+    if ($caseId !== null && $caseId > 0) {
+        $candidates[] = (int) $caseId;
+    }
+    if (preg_match('/^(\d{1,10})_/', $name, $mm)) {
+        $candidates[] = (int) $mm[1];
+    }
+    foreach (array_unique($candidates) as $cid) {
+        if ($cid <= 0) {
+            continue;
+        }
+        $prefix = caseFileNamingPrefixForCase($cid);
+        if ($prefix === '') {
+            continue;
+        }
+        $withSep = $prefix . '_';
+        $len = mb_strlen($withSep);
+        if (mb_strlen($name) > $len && mb_substr($name, 0, $len) === $withSep) {
+            $name = mb_substr($name, $len);
+            break;
+        }
+    }
+
+    return $name;
 }
 
 /**
@@ -1047,8 +1170,10 @@ function caseFileBadge(?string $fileType, string $ext): string {
     }
     $map = [
         'stl' => ['اسکن/مدل', '#dcfce7', '#166534'], 'ply' => ['اسکن/مدل', '#dcfce7', '#166534'],
+        'xyz' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'],
         'stp' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'], 'step' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'],
         'obj' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'], '3mf' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'],
+        'mtl' => ['مدل سه‌بعدی', '#e0e7ff', '#3730a3'],
         'jpg' => ['تصویر/کنترل', '#fef9c3', '#854d0e'], 'jpeg' => ['تصویر/کنترل', '#fef9c3', '#854d0e'],
         'png' => ['تصویر/کنترل', '#fef9c3', '#854d0e'], 'gif' => ['تصویر/کنترل', '#fef9c3', '#854d0e'],
         'webp' => ['تصویر/کنترل', '#fef9c3', '#854d0e'], 'bmp' => ['تصویر/کنترل', '#fef9c3', '#854d0e'],
@@ -1060,6 +1185,7 @@ function caseFileBadge(?string $fileType, string $ext): string {
         'dcm' => ['فایل اسکنر', '#cffafe', '#155e75'],
         'dicom' => ['فایل اسکنر', '#cffafe', '#155e75'],
         'txt' => ['متنی', '#f3f4f6', '#374151'], 'xml' => ['متنی', '#f3f4f6', '#374151'],
+        'json' => ['متنی', '#f3f4f6', '#374151'],
         'html' => ['HTML طراحی', '#ede9fe', '#5b21b6'], 'htm' => ['HTML طراحی', '#ede9fe', '#5b21b6'],
     ];
     $t = $map[strtolower((string) $ext)] ?? ['سایر', '#f3f4f6', '#374151'];
@@ -1511,10 +1637,13 @@ function labCanonicalIdList(array $ids): array
  * پرداخت‌کنندهٔ هر کیس با اولویت زیر تعیین می‌شود و کیس **فقط** در محاسبهٔ همان
  * طرف‌حساب می‌آید (هیچ کیسی در دو طرف حساب نمی‌شود):
  *
- *   ۱) `lab_id` یا `outsourced_lab_id` پر باشد  → لابراتوارِ همان فیلد
- *      (شامل همهٔ کیس‌های `lab_in` و `lab_out` — حتی اگر `doctor_id` هم داشته باشند)
- *   ۲) `clinic_id` پر باشد                       → کلینیک
- *   ۳) وگرنه                                     → پزشک
+ *   ۱) `case_type = 'lab_in'` (کار از لابراتوار همکار) → لابراتوارِ `lab_id`
+ *      (طرف‌حساب ما لابراتوار است؛ پزشکِ روی کیس به ما بدهکار نیست)
+ *   ۲) `case_type = 'lab_out'` (برون‌سپاری به لابراتوار) یا برون‌سپاری جانبی
+ *      → پزشک/کلینیکِ صاحب کار (بدهی او مستقل از حساب ما با لابراتوار است؛
+ *      سهم لابراتوار از بدهی پزشک/کلینیک کسر نمی‌شود)
+ *   ۳) `clinic_id` پر باشد → کلینیک
+ *   ۴) وگرنه → پزشک
  *
  * سپس برای هر طرف‌حساب:
  *   بدهی کل        = مجموع هزینهٔ کیس‌های خودش  − مجموع پرداختی‌های خودش
@@ -1625,32 +1754,36 @@ function partyDebtBreakdown(string $party, int $userId, array $opts = []): array
         // ══════════════════════════════════════════════════════════════
         //
         // ── شرطِ مالکیت کیس (هر کیس فقط یک پرداخت‌کننده) ──
-        //   ۱) lab_id یا outsourced_lab_id پر → لابراتوار
-        //   ۲) clinic_id پر                    → کلینیک
-        //   ۳) وگرنه                           → پزشک
-        $labCond   = '(c.lab_id IS NOT NULL OR c.outsourced_lab_id IS NOT NULL)';
-        $noLabCond = '(c.lab_id IS NULL AND c.outsourced_lab_id IS NULL)';
+        //   • «کار از لابراتوار همکار» (lab_in) → لابراتوار (طرف‌حساب ما)
+        //   • «برون‌سپاری به لابراتوار» (lab_out) و برون‌سپاری جانبی → پزشک/کلینیک
+        //     (بدهی پزشک/کلینیک مستقل از حساب ما با لابراتوار است)
+        //   • کلینیک (clinic_id) → کلینیک ؛ وگرنه → پزشک
+        $labInCond    = "COALESCE(c.case_type, 'doctor') = 'lab_in'";
+        $notLabInCond = "(c.case_type IS NULL OR c.case_type <> 'lab_in')";
+        // سهم لابراتوار در فاکتور پزشک/کلینیک فقط برای کیس‌های lab_in (کار از لابراتوار) است
+        $labCond = $labInCond;
 
         if ($party === 'lab') {
-            $caseOwnerSql = '((c.lab_id = ?) OR (c.outsourced_lab_id = ?))';
-            $caseOwnerParams = [$userId, $userId];
+            // لابراتوار فقط بابت کیس‌های «کار از لابراتوار همکار» طرف‌حساب ماست.
+            $caseOwnerSql = "($labInCond AND c.lab_id = ?)";
+            $caseOwnerParams = [$userId];
             // فاکتور لابراتوار: INV-LAB صادرشده به نام خودش
             $invoiceOwnerSql = "(i.invoice_number LIKE 'INV-LAB%' AND (i.doctor_id = ? OR (i.doctor_id IS NULL AND i.doctor_name = (SELECT full_name FROM users WHERE id = ?))))";
             $invoiceOwnerParams = [$userId, $userId];
             $payOwnerSql = "(dp.doctor_id = ? OR (dp.doctor_id IS NULL AND dp.doctor_name = (SELECT full_name FROM users WHERE id = ?)))";
             $payOwnerParams = [$userId, $userId];
         } elseif ($party === 'clinic') {
-            // کلینیک: کیس‌هایی که صریحاً clinic_id = این کلینیک دارند
-            // و کارشان به لابراتوار سپرده نشده (اگر شده، مالِ لابراتوار است).
-            $caseOwnerSql = 'c.clinic_id = ? AND ' . $noLabCond;
+            // کلینیک: کیس‌های clinic_id = این کلینیک به‌جز «کار از لابراتوار همکار» (lab_in).
+            $caseOwnerSql = "c.clinic_id = ? AND $notLabInCond";
             $caseOwnerParams = [$userId];
             $invoiceOwnerSql = "i.doctor_id = ? AND i.invoice_number NOT LIKE 'INV-LAB%'";
             $invoiceOwnerParams = [$userId];
             $payOwnerSql = 'dp.doctor_id = ?';
             $payOwnerParams = [$userId];
         } else { // doctor
-            // پزشک: کیس‌های خودش که نه به کلینیک و نه به لابراتوار نسبت داده شده‌اند.
-            $caseOwnerSql = 'c.doctor_id = ? AND c.clinic_id IS NULL AND ' . $noLabCond;
+            // پزشک: کیس‌های خودش (بدون کلینیک) به‌جز «کار از لابراتوار همکار» (lab_in).
+            // کیس‌های lab_out و برون‌سپاری جانبی هم بدهی پزشک هستند.
+            $caseOwnerSql = "c.doctor_id = ? AND c.clinic_id IS NULL AND $notLabInCond";
             $caseOwnerParams = [$userId];
             $invoiceOwnerSql = "i.doctor_id = ? AND i.invoice_number NOT LIKE 'INV-LAB%'";
             $invoiceOwnerParams = [$userId];
@@ -1660,8 +1793,10 @@ function partyDebtBreakdown(string $party, int $userId, array $opts = []): array
 
         // ── ۱) مجموع مبلغ فاکتورها ──
         //
-        // ⚠️ تفکیک فاکتور: کیس‌هایی که به لابراتوار سپرده شده‌اند مالیِ لابراتوارند،
+        // ⚠️ تفکیک فاکتور: فقط کیس‌های «کار از لابراتوار همکار» (lab_in) مالیِ لابراتوارند،
         //    پس اگر روی فاکتور پزشک/کلینیک هم آمده باشند باید از فاکتور او جدا شوند.
+        //    کیس‌های lab_out (برون‌سپاری) و برون‌سپاری جانبی متعلق به پزشک/کلینیک‌اند
+        //    و از فاکتور او جدا نمی‌شوند (حساب لابراتوار مستقل است).
         //    مبنای تفکیک: `invoice_items` (هر آیتم به کیس خودش وصل است).
         $invWhere = [$invoiceOwnerSql];
         $invParams = $invoiceOwnerParams;
@@ -1861,7 +1996,8 @@ function branchNetBreakdown(): array
 
         // ── خالصِ بین‌شعبه‌ای: [creditor][debtor] = ['recv','pay','overpaid'] ──
         $brAgg = [];
-        $addPair = static function (int $creditor, int $debtor, float $amount, float $overpaid = 0.0) use (&$brAgg, $registerBranch) {
+        // $invoiced = بخشِ «فاکتورشده منهای پرداخت‌شده» از این مبلغ (۰ = کار فاکتورنشده)
+        $addPair = static function (int $creditor, int $debtor, float $amount, float $overpaid = 0.0, float $invoiced = 0.0) use (&$brAgg, $registerBranch) {
             if ($creditor <= 0 || $debtor <= 0 || $creditor === $debtor) {
                 return;
             }
@@ -1871,13 +2007,15 @@ function branchNetBreakdown(): array
             $registerBranch($creditor);
             $registerBranch($debtor);
             if (!isset($brAgg[$creditor][$debtor])) {
-                $brAgg[$creditor][$debtor] = ['recv' => 0.0, 'pay' => 0.0, 'overpaid' => 0.0, 'overpaid_mine' => false];
+                $brAgg[$creditor][$debtor] = ['recv' => 0.0, 'pay' => 0.0, 'invoiced' => 0.0, 'overpaid' => 0.0, 'overpaid_mine' => false];
             }
             if (!isset($brAgg[$debtor][$creditor])) {
-                $brAgg[$debtor][$creditor] = ['recv' => 0.0, 'pay' => 0.0, 'overpaid' => 0.0, 'overpaid_mine' => false];
+                $brAgg[$debtor][$creditor] = ['recv' => 0.0, 'pay' => 0.0, 'invoiced' => 0.0, 'overpaid' => 0.0, 'overpaid_mine' => false];
             }
             $brAgg[$creditor][$debtor]['recv'] += $amount;
             $brAgg[$debtor][$creditor]['pay'] += $amount;
+            $brAgg[$creditor][$debtor]['invoiced'] += $invoiced;
+            $brAgg[$debtor][$creditor]['invoiced'] -= $invoiced;
             if ($overpaid > 0.005) {
                 // «overpaid_mine» = این شعبه (صاحبِ کارت) بوده که بیشتر پرداخت کرده
                 $brAgg[$creditor][$debtor]['overpaid'] += $overpaid;
@@ -1991,7 +2129,7 @@ function branchNetBreakdown(): array
                 $labId = (int) ($r['doctor_id'] ?? 0);
                 if ($labBranch > 0 && $labBranch !== $bId) {
                     // لابراتوارِ شعبهٔ دیگر → رابطهٔ بین‌شعبه‌ای (طلبِ این شعبه از آن شعبه)
-                    $addPair($bId, $labBranch, $due);
+                    $addPair($bId, $labBranch, $due, 0.0, $due);
                     continue;
                 }
                 $key = ($labId ?: $r['party']) . '|' . $r['party'];
@@ -2100,7 +2238,7 @@ function branchNetBreakdown(): array
                 }
                 if ($labBranch > 0 && $labBranch !== $ownerBranch) {
                     // لابراتوارِ شعبهٔ دیگر → بدهیِ این شعبه به آن شعبه
-                    $addPair($labBranch, $ownerBranch, $due);
+                    $addPair($labBranch, $ownerBranch, $due, 0.0, $due);
                     continue;
                 }
                 $key = $labId . '|' . $r['party'];
@@ -2201,7 +2339,7 @@ function branchNetBreakdown(): array
                 $paid = (float) $r['paid'];
                 $due = $total - $paid;
                 $overpaid = $paid > $total + 0.005 ? ($paid - $total) : 0.0;
-                $addPair($own, $partner, $due, $overpaid);
+                $addPair($own, $partner, $due, $overpaid, $due);
             }
         } catch (\Throwable $e) {
         }
@@ -2252,6 +2390,7 @@ function branchNetBreakdown(): array
                     'amount'   => $net,
                     'recv'     => $io['recv'],
                     'pay'      => $io['pay'],
+                    'invoiced' => (float) ($io['invoiced'] ?? 0),
                     'overpaid' => $io['overpaid'],
                     'overpaid_mine' => !empty($io['overpaid_mine']),
                     'uid'      => $partnerId,

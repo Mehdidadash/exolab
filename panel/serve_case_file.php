@@ -15,6 +15,9 @@ if (!$fileId) {
 
 $user = current_user();
 
+// قفلِ نشست را آزاد کن (ارسالِ فایل/مدل ممکن است طولانی باشد)
+panel_close_session_early();
+
 // ردیف خام فایل (برای بررسی دسترسی از راه «اتصال به کیس‌های دیگر»)
 $raw = getCaseFileRow($fileId);
 if (!$raw) {
@@ -38,6 +41,13 @@ if (!$file) {
     die($canCheckOwnCase ? 'فایل یافت نشد' : 'دسترسی غیرمجاز');
 }
 
+// حریم خصوصیِ طراحان: فایلِ آپلودشده توسط «طراحِ دیگر» قابلِ دیدن نیست
+// (مگر هم‌تیمی/مدیر باشد یا دسترسیِ صریح مدیر شعبه/ادمین داشته باشد).
+if (!canSeeDesignerFile('case_file', (int) $file['id'], (int) ($file['uploader_id'] ?? 0), $user)) {
+    http_response_code(403);
+    die('دسترسی غیرمجاز — این فایل متعلق به طراح دیگری است');
+}
+
 $path = resolve_upload_path('cases/' . $file['case_id'] . '/' . $file['filename']);
 if (!is_file($path)) {
     http_response_code(404);
@@ -48,12 +58,13 @@ $ext = strtolower(pathinfo($file['filename'], PATHINFO_EXTENSION));
 $mimes = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
     'gif' => 'image/gif', 'webp' => 'image/webp', 'bmp' => 'image/bmp', 'svg' => 'image/svg+xml',
-    'stl' => 'model/stl', 'ply' => 'model/ply', 'obj' => 'model/obj',
+    'stl' => 'model/stl', 'ply' => 'model/ply', 'obj' => 'model/obj', 'mtl' => 'model/mtl',
     '3mf' => 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml',
     'stp' => 'application/step', 'step' => 'application/step',
     'pdf' => 'application/pdf',
     'zip' => 'application/zip', 'rar' => 'application/x-rar-compressed',
     'txt' => 'text/plain; charset=utf-8', 'xml' => 'application/xml',
+    'json' => 'application/json; charset=utf-8',
     'dcm' => 'application/dicom', 'dicom' => 'application/dicom',
 ];
 

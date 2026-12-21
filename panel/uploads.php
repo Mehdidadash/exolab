@@ -37,11 +37,16 @@ $uploadsStmt = db()->prepare('SELECT u.*, c.patient_name, c.id AS case_id FROM u
 $uploadsStmt->execute([$user['id']]);
 $uploads = $uploadsStmt->fetchAll();
 
-// Designers and admins (اصلی و مدیران شعب) can also access the shared files uploaded by others
-$canViewAllUploads = is_admin() || $user['role'] === 'designer';
+// Designers and admins (اصلی و مدیران شعب) can also access the shared files uploaded by others.
+// ⚠️ حریم خصوصیِ طراحان: طراح فایل‌های «طراحانِ دیگر» را نمی‌بیند (مگر هم‌تیمی/مدیر
+// باشد یا مدیر شعبه/ادمین برای همان فایل دسترسی داده باشد) — فیلتر در SQL.
+$canViewAllUploads = is_admin() || is_designer_user($user);
 $allUploads = [];
 if ($canViewAllUploads) {
-    $allUploads = db()->query('SELECT u.*, uu.full_name AS uploader_name FROM user_uploads u LEFT JOIN users uu ON uu.id = u.user_id ORDER BY u.created_at DESC')->fetchAll();
+    $fs = fileVisibilityScopeSql('user_upload', 'u.id', 'u.user_id', $user);
+    $stAll = db()->prepare('SELECT u.*, uu.full_name AS uploader_name FROM user_uploads u LEFT JOIN users uu ON uu.id = u.user_id WHERE ' . $fs['sql'] . ' ORDER BY u.created_at DESC');
+    $stAll->execute($fs['params']);
+    $allUploads = $stAll->fetchAll();
 }
 
 // Cases that an admin may attach a library file to (branch scoping: مدیر شعبه → شعبهٔ خودش،
@@ -105,7 +110,7 @@ $upErrText = [
             <?php // ⚠️ `required` نباید باشد: فایل‌ها در `picked` نگه داشته می‌شوند و input پس از
             // هر انتخاب خالی می‌شود؛ با required، مرورگر قبل از submit پیام
             // «Please select one or more files» می‌داد و آپلود انجام نمی‌شد. اعتبارسنجی در JS است. ?>
-            <input type="file" id="upload-file" name="files[]" accept=".zip,.rar,.pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.stl,.ply,.stp,.step,.obj,.3mf,.matrix4,.dentalProject,.iftScan,.constructionInfo,.dcm,.dicom,.txt,.xml,.html,.htm" multiple>
+            <input type="file" id="upload-file" name="files[]" accept=".zip,.rar,.pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.stl,.ply,.xyz,.stp,.step,.obj,.mtl,.3mf,.matrix4,.dentalProject,.iftScan,.constructionInfo,.dcm,.dicom,.txt,.xml,.json,.html,.htm" multiple>
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
                 <button type="button" id="upload-pick-files" class="btn" style="background:#e0f2fe; color:#0369a1; padding:5px 12px;">🗂 انتخاب فایل</button>
                 <button type="button" id="upload-pick-folder" class="btn" style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; padding:5px 12px;">📁 انتخاب پوشه</button>
@@ -474,7 +479,7 @@ $upErrText = [
         });
         return out.join('/');
     }
-    var ALLOWED = <?= json_encode(['zip','rar','pdf','jpg','jpeg','png','gif','webp','bmp','stl','ply','stp','step','obj','3mf','matrix4','dentalproject','iftscan','constructioninfo','dcm','dicom','txt','xml','html','htm']) ?>;
+    var ALLOWED = <?= json_encode(['zip','rar','pdf','jpg','jpeg','png','gif','webp','bmp','stl','ply','xyz','stp','step','obj','mtl','3mf','matrix4','dentalproject','iftscan','constructioninfo','dcm','dicom','txt','xml','json','html','htm']) ?>;
     function validExt(name){ return ALLOWED.indexOf((name.split('.').pop()||'').toLowerCase()) !== -1; }
 
     function addFiles(fileList){

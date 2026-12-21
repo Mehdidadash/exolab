@@ -90,7 +90,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                     }
                     $total = 0;
                     foreach ($cases as $c) {
-                        $price = getLabApplicablePrice($labId, (int)$c['service_id']);
+                        $price = labInvoiceCaseRate($c, $labId);
                         $sign = ($c['case_type'] === 'lab_out') ? -1 : 1;
                         $total += $price * (int)($c['quantity'] ?? 1) * $sign;
                     }
@@ -132,10 +132,10 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                 <?php foreach ($groups as $gKey => $group): ?>
                                     <div class="doctor-section">پزشک: <?= htmlspecialchars($group['name']) ?></div>
                                     <table>
-                                        <thead><tr><th style="width:40px;">انتخاب</th><th>#</th><th>بیمار</th><th>خدمت</th><th>شرح</th><th>تعداد</th><th>قیمت</th><th>جمع</th></tr></thead>
+                                        <thead><tr><th style="width:40px;">انتخاب</th><th>#</th><th>بیمار</th><th>خدمت</th><th>شرح</th><th>وضعیت</th><th>تعداد</th><th>قیمت</th><th>جمع</th></tr></thead>
                                         <tbody>
                                         <?php foreach ($group['cases'] as $c):
-                                            $price = getLabApplicablePrice($labId, (int)$c['service_id']);
+                                            $price = labInvoiceCaseRate($c, $labId);
                                             $sign = ($c['case_type'] === 'lab_out') ? -1 : 1;
                                             $lineTotal = round($price * (int)($c['quantity'] ?? 1) * $sign);
                                             $cls = $sign < 0 ? 'neg' : 'pos';
@@ -145,8 +145,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                                 <td><?= $c['id'] ?></td>
                                                 <td><?= htmlspecialchars($c['patient_name']) ?></td>
                                                 <td><?= htmlspecialchars($c['service_title'] ?? '') ?></td>
-                                                <td><?= htmlspecialchars($c['case_type'] === 'lab_out' ? 'برونسپاری' : 'کار از لابراتوار') ?></td>
-                                                <td><?= toPersianDigits($c['quantity'] ?? 1) ?></td>
+                                                <td><?= htmlspecialchars($c['case_type'] === 'lab_out' ? 'برونسپاری' : 'کار از لابراتوار') ?></td>                                                <td><?= htmlspecialchars($c['status_name'] ?? '—') ?></td>                                                <td><?= toPersianDigits($c['quantity'] ?? 1) ?></td>
                                                 <td class="<?= $cls ?>"><?= formatAmountToman($price * $sign) ?></td>
                                                 <td class="<?= $cls ?>"><?= formatAmountToman($lineTotal) ?></td>
                                             </tr>

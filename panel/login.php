@@ -3,7 +3,21 @@
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/../includes/captcha.php';
 
+$next = trim((string) ($_GET['next'] ?? ''));
+$validNext = static function (string $p): bool {
+    return $p === 'index.php' || (bool) preg_match('#^pages/[A-Za-z0-9_\-]+\.php$#', $p);
+};
+if ($next !== '' && $validNext($next)) {
+    $_SESSION['login_next'] = $next;
+}
+
 if (is_logged_in()) {
+    $savedNext = (string) ($_SESSION['login_next'] ?? '');
+    unset($_SESSION['login_next']);
+    if ($savedNext !== '' && $validNext($savedNext)) {
+        header('Location: ../' . $savedNext);
+        exit;
+    }
     header('Location: dashboard.php');
     exit;
 }
@@ -48,6 +62,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd->execute([$user['id']]);
             // Log the successful login to the activity log
             audit_log('login', 'user', (int) $user['id'], 'ورود موفق به سیستم (' . ($user['username'] ?? $user['full_name'] ?? '') . ')');
+            // اگر کاربر از صفحه‌های عمومی (مثل صفحهٔ لیست قیمت) آمده باشد، بعد از ورود به همان برگردد
+            $savedNext = (string) ($_SESSION['login_next'] ?? '');
+            unset($_SESSION['login_next']);
+            if ($savedNext !== '' && $validNext($savedNext)) {
+                header('Location: ../' . $savedNext);
+                exit;
+            }
             // Return the user to the page they originally requested (if internal)
             $redirect = $_SESSION['login_redirect'] ?? '';
             unset($_SESSION['login_redirect']);

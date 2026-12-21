@@ -26,6 +26,10 @@ if (empty($sessionToken) || !hash_equals($sessionToken, $token)) {
     exit;
 }
 
+// قفلِ نشست را آزاد کن: آپلودِ چند فایلِ بزرگ می‌تواند طولانی باشد و بقیهٔ تب‌ها
+// را پشتِ قفلِ نشست بلاک می‌کند.
+panel_close_session_early();
+
 $caseId = !empty($_POST['case_id']) ? (int) $_POST['case_id'] : 0;
 // Fallback: hosting may strip $_POST on multipart – read from query string or header
 if ($caseId <= 0) {
@@ -45,8 +49,11 @@ if ($caseId <= 0) {
 $user = current_user();
 $permUpload = has_role('admin') || has_permission('upload_design_files') || has_permission('upload_files') || has_permission('edit_cases');
 if ($user['role'] === 'designer' && has_permission('upload_design_files')) {
-    $check = db()->prepare('SELECT id FROM cases WHERE id = ? AND designer_id = ?');
-    $check->execute([$caseId, (int) $user['id']]);
+    // طراح فقط کیس‌های خودش؛ «مدیر طراح» کیس‌های طراحانِ زیرمجموعه‌اش را هم دارد.
+    $designerIds = designerScopeIds($user);
+    if (empty($designerIds)) $designerIds = [(int) $user['id']];
+    $check = db()->prepare('SELECT id FROM cases WHERE id = ? AND designer_id IN (' . implode(',', array_fill(0, count($designerIds), '?')) . ')');
+    $check->execute(array_merge([$caseId], $designerIds));
 } elseif ($user['role'] === 'doctor') {
     // پزشک فقط برای کیس‌های خودش
     $check = db()->prepare('SELECT id FROM cases WHERE id = ? AND doctor_id = ?');
@@ -66,9 +73,9 @@ if (!$check || !$check->fetch()) {
 
 $uploadDir = ensure_uploads_dir('cases/' . $caseId) . '/';
 
-$allowed = ['stl', 'ply', 'stp', 'step', 'obj', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf',
+$allowed = ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', 'mtl', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf',
     // فایل‌های خروجیِ دستگاه‌های اسکن که پزشک‌ها آپلود می‌کنند
-    'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml',
+    'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml', 'json',
     // گزارش/طراحی HTML (هنگام نمایش به‌صورت متن سرو می‌شود تا اسکریپت اجرا نشود)
     'html', 'htm'];
 $errors = [];

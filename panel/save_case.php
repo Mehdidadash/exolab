@@ -167,7 +167,11 @@ if (!$outsourced_lab_id || !$outsourced_service_id || $outsourced_qty <= 0) {
     $outsourced_lab_id = null;
     $outsourced_service_id = null;
     $outsourced_qty = 0;
-    $outsourced_rate = null;
+    // نرخِ برون‌سپاری برای کیس‌های lab_in/lab_out مستقل از برون‌سپاری جانبی نگه داشته می‌شود
+    // (فیلد «فی برونسپاری با لابراتوار همکار» در فرم).
+    if (!in_array($case_type, ['lab_in', 'lab_out'], true)) {
+        $outsourced_rate = null;
+    }
 }
 
 // Doctors create only their own 'doctor' type cases via the restricted form
@@ -355,6 +359,24 @@ if ($case_type === 'lab_out' && $lab_id && $service_id && $outsourced_rate === n
     }
 }
 
+// ─── «فی برونسپاری» برای کیسِ lab_in (کار از لابراتوار همکار) ───
+// نرخ توافقی بین ما و لابراتوار همکار همان فیِ کیس (unit_price) است؛ اگر کاربر در
+// فیلد «فی برونسپاری» عددی وارد کرده باشد با فی خدمت هم‌گام می‌شود تا فاکتور و بدهی
+// لابراتوار همان عدد را ببینند. اگر خالی باشد، نرخ لابراتوار از جدول نرخ‌ها خوانده می‌شود.
+if ($case_type === 'lab_in' && $lab_id) {
+    if ($outsourced_rate !== null && $outsourced_rate > 0) {
+        if (abs((float) $unit_price - (float) $outsourced_rate) > 0.01) {
+            $unit_price = (float) $outsourced_rate;
+            $total_price = serviceTotalPrice($unit_price, $quantity, $service_id);
+        }
+    } elseif ($outsourced_rate === null && $service_id) {
+        $frozenRate = getLabApplicablePrice((int) $lab_id, (int) $service_id);
+        if ($frozenRate !== null && $frozenRate > 0) {
+            $outsourced_rate = round((float) $frozenRate, 2);
+        }
+    }
+}
+
 // ─── برون‌سپاری / دریافت کار از لابراتوارها ───
 // قاعدهٔ قبلی («یک شعبه نمی‌تواند به لابراتوارِ خودِ شعبه کار بدهد یا بگیرد») حذف شد:
 // یک شعبه مجاز است هم از لابراتوارهای زیرمجموعهٔ خودش کار بگیرد و هم به آن‌ها کار بدهد،
@@ -416,13 +438,10 @@ if (!$serviceRequiresDesign) {
     }
 }
 
-// ─── نوع اسکن‌بادی و نوع اتصال (فقط برای خدماتِ اباتمنت/فیکسچر) ───
-// اگر خدمت نیازمند اسکن‌بادی نباشد، هر دو مقدار پاک می‌شوند (مثل اعتبارسنجیِ نوبت اسکن).
-// در ویرایش، اگر خدمت نیاز نداشت مقدارِ قبلی حفظ نمی‌شود مگر خدمت هنوز نیازمند باشد —
-// چون فیلد به‌کلی بی‌معنی است.
-// ⚠️ نوع اسکن‌بادی همان‌جا در بلوکِ اختصاصیِ پایین‌تر ($scan_body_type_id) اعتبارسنجی
-// می‌شود و اینجا تکرار نمی‌شود.
-if (!serviceRequiresScanBody($service_id)) {
+// ─── نوع اسکن‌بادی و نوع اتصال ───
+// «نوع اتصال» پرچمِ مستقلِ خودش را دارد (requires_connection_type). اگر خدمت آن را
+// نیاز نداشته باشد، مقدار پاک می‌شود. اعتبارسنجی «نوع اسکن‌بادی» جداگانه پایین‌تر است.
+if (!serviceRequiresConnectionType($service_id)) {
     $connectionType = null;
 }
 
@@ -555,7 +574,8 @@ function handleCaseFileUploads(int $caseId, array $files, array $relPaths = [], 
     }
 
     // Allowed extensions: 3D files + common image formats
-    $allowed = ['stl', 'ply', 'stp', 'step', 'obj', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf', 'html', 'htm'];
+    $allowed = ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', 'mtl', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'rar', 'zip', 'pdf', 'html', 'htm', 'json',
+        'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom', 'txt', 'xml'];
 
     foreach ($files['error'] as $idx => $err) {
         if ($err !== UPLOAD_ERR_OK) {

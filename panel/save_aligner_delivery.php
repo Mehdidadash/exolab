@@ -76,6 +76,22 @@ if ($action === 'plan') {
     $redirect('msg', 'تعداد مراحل ذخیره شد.');
 }
 
+// ─── ویرایشِ یک تحویلِ قبلی (تاریخ / از مرحله / تعداد / فی / توضیح) ───
+$updateId = 0;
+$existingDelivery = null;
+if ($action === 'update') {
+    $updateId = !empty($_POST['id']) ? (int) $_POST['id'] : 0;
+    if ($updateId <= 0) {
+        $redirect('error', 'تحویلِ موردنظر مشخص نشده است.');
+    }
+    $stD = db()->prepare('SELECT * FROM case_aligner_deliveries WHERE id = ? AND case_id = ? LIMIT 1');
+    $stD->execute([$updateId, $caseId]);
+    $existingDelivery = $stD->fetch();
+    if (!$existingDelivery) {
+        $redirect('error', 'این تحویل برای این کیس یافت نشد.');
+    }
+}
+
 // ─── ثبتِ تحویلِ مرحله ───
 $dateIn = trim((string) ($_POST['delivered_date'] ?? ''));
 $deliveredDate = '';
@@ -126,7 +142,7 @@ if ($unitPrice <= 0) {
     $unitPrice = $stagePrice ? (float) $stagePrice['price'] : 0;
 }
 
-$deliveryId = addCaseAlignerDelivery($caseId, $deliveredDate, [
+$payload = [
     'upper_from' => $upperFrom,
     'upper_to'   => $upperTo,
     'lower_from' => $lowerFrom,
@@ -134,7 +150,31 @@ $deliveryId = addCaseAlignerDelivery($caseId, $deliveredDate, [
     'unit_price' => $unitPrice,
     'service_id' => $stageServiceId ?: null,
     'note'       => trim((string) ($_POST['note'] ?? '')),
-], (int) $user['id']);
+];
+
+// ─── حالتِ ویرایشِ تحویلِ موجود ───
+if ($updateId > 0) {
+    $ok = updateCaseAlignerDelivery($updateId, $deliveredDate, $payload, (int) $user['id']);
+    if (!$ok) {
+        $redirect('error', 'ویرایش تحویل انجام نشد.');
+    }
+    $wasInvoiced = !empty($existingDelivery['invoice_id']);
+    log_case_activity($caseId, 'aligner_delivery_update', json_encode([
+        'id'     => $updateId,
+        'upper'  => $upperTo ? ($upperFrom . '-' . $upperTo) : null,
+        'lower'  => $lowerTo ? ($lowerFrom . '-' . $lowerTo) : null,
+        'amount' => $unitPrice * (($upperQty ?: 0) + ($lowerQty ?: 0)),
+        'date'   => $deliveredDate,
+        'invoice_id' => $wasInvoiced ? (int) $existingDelivery['invoice_id'] : null,
+    ], JSON_UNESCAPED_UNICODE));
+
+    $redirect('msg', $wasInvoiced
+        ? 'تحویل ویرایش شد و ردیف فاکتور #' . (int) $existingDelivery['invoice_id'] . ' هم به‌روزرسانی شد.'
+        : 'تحویل ویرایش شد.');
+}
+
+// ─── حالتِ ثبتِ تحویلِ جدید ───
+$deliveryId = addCaseAlignerDelivery($caseId, $deliveredDate, $payload, (int) $user['id']);
 
 if (!$deliveryId) {
     $redirect('error', 'ثبت تحویل انجام نشد.');
@@ -148,3 +188,4 @@ log_case_activity($caseId, 'aligner_delivery', json_encode([
 ], JSON_UNESCAPED_UNICODE));
 
 $redirect('msg', 'تحویل مرحله‌های الاینر ثبت شد.');
+

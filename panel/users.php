@@ -13,10 +13,22 @@ $allRoles = assignable_user_roles();
 if ($isRoot) {
     $users = db()->query("SELECT * FROM users ORDER BY role ASC, full_name ASC")->fetchAll();
 } else {
-    // مدیر شعبه: فقط کاربرانِ شعبهٔ خودش
-    $stmt = db()->prepare("SELECT * FROM users WHERE branch_id = ? ORDER BY role ASC, full_name ASC");
-    $stmt->execute([(int) $myBranchId]);
-    $users = $stmt->fetchAll();
+    // مدیر شعبه: تنظیماتِ **همهٔ کاربران** را می‌تواند ببیند/ویرایش کند (به‌جز «مدیر سیستم»
+    // و «مدیر شعبه» که فقط مدیر کل آن‌ها را مدیریت می‌کند). چون طراحی بین شعبه‌ها مشترک
+    // است، طراحانِ سراسری (بدون شعبه) هم در همین لیست می‌آیند.
+    $users = db()->query("SELECT * FROM users
+        WHERE role NOT IN ('admin', 'branch_admin')
+        ORDER BY (branch_id IS NULL) ASC, branch_id ASC, role ASC, full_name ASC")->fetchAll();
+}
+
+// نامِ «مدیران طراح» — برای نمایش «زیرمجموعهٔ …» کنار نامِ هر طراح (یک کوئری).
+$designManagerNames = [];
+try {
+    foreach (db()->query("SELECT id, full_name FROM users WHERE is_design_manager = 1")->fetchAll() as $m) {
+        $designManagerNames[(int) $m['id']] = (string) $m['full_name'];
+    }
+} catch (Throwable $e) {
+    $designManagerNames = [];
 }
 
 $msg = trim((string) ($_GET['msg'] ?? ''));
@@ -35,9 +47,13 @@ panel_layout_start('مدیریت کاربران');
 
 <?php if (!$isRoot): ?>
     <div class="form-card" style="margin-bottom:16px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af;">
-        شما به‌عنوان <b>مدیر شعبه</b> فقط کاربرانِ شعبهٔ
-        «<?= htmlspecialchars((string) (getBranch((int) $myBranchId)['name'] ?? '—')) ?>» را می‌بینید و می‌توانید
-        کاربر جدید اضافه یا ویرایش کنید. ساختِ «مدیر سیستم» و «مدیر شعبه» فقط توسط مدیر کل انجام می‌شود.
+        شما به‌عنوان <b>مدیر شعبه</b> می‌توانید تنظیماتِ <b>همهٔ کاربران</b> (پزشک، کلینیک،
+        لابراتوار، کارمند، طراح و مدیر طراح — در هر شعبه‌ای) را باز کنید و ویرایش کنید.
+        فقط «مدیر سیستم» و «مدیر شعبه» هستند که ساخت/ویرایششان با مدیر کل است، و
+        <b>حذف</b> کاربر همچنان فقط برای کاربرانِ شعبهٔ خودتان مجاز است.
+        <div style="margin-top:6px; font-size:0.85rem;">
+            شعبهٔ هر کاربر هنگام ویرایش دست‌نخورده می‌ماند.
+        </div>
     </div>
 <?php endif; ?>
 
@@ -70,21 +86,46 @@ panel_layout_start('مدیریت کاربران');
             <td><span class="badge"><?= htmlspecialchars($allRoles[$u['role']] ?? $u['role']) ?></span></td>
             <td><?php
                 $ub = $u['branch_id'] ? getBranch((int) $u['branch_id']) : null;
-                echo $ub ? htmlspecialchars($ub['name']) : '<span style="color:#9ca3af;">کل/سراسری</span>';
+                if ($ub) {
+                    echo htmlspecialchars($ub['name']);
+                } elseif (!empty($u['is_designer'])) {
+                    echo '<span style="color:#9ca3af;">کل/سراسری (طراح)</span>';
+                } else {
+                    echo '<span style="color:#9ca3af;">کل/سراسری</span>';
+                }
             ?></td>
-            <td><?= $u['is_designer'] ? '✅' : '—' ?></td>
+            <td><?php
+                // «طراح» یا «مدیر طراح»؟ + نامِ مدیرِ این طراح (اگر عضو تیم کسی باشد)
+                if (!empty($u['is_design_manager'])) {
+                    echo '<span class="badge" style="background:#ede9fe; color:#5b21b6;">مدیر طراح</span>';
+                } elseif (!empty($u['is_designer'])) {
+                    echo '✅';
+                } else {
+                    echo '—';
+                }
+                $mgrId = (int) ($u['design_manager_id'] ?? 0);
+                if ($mgrId > 0) {
+                    $mgrName = $designManagerNames[$mgrId] ?? ('#' . $mgrId);
+                    echo '<div style="font-size:0.75rem; color:#6b7280;">زیرمجموعهٔ ' . htmlspecialchars($mgrName) . '</div>';
+                }
+            ?></td>
             <td><span class="badge" style="background:<?= $u['active'] ? '#dcfce7' : '#fee2e2' ?>; color:<?= $u['active'] ? '#166534' : '#991b1b' ?>;">
                 <?= $u['active'] ? 'فعال' : 'غیرفعال' ?>
             </span></td>
             <td style="font-size:0.85rem;"><?= $u['last_login'] ? toJalaliDateFormatted($u['last_login']) : '—' ?></td>
             <td class="actions">
-                <?php if ((int) $u['id'] === 1): ?>
-                    <?= action_dropdown('user_view.php?id=' . $u['id'], 'user_form.php?id=' . $u['id'], null, 0) ?>
-                <?php elseif (can_manage_target_user($u)): ?>
-                    <?= action_dropdown('user_view.php?id=' . $u['id'], 'user_form.php?id=' . $u['id'], 'delete_user.php', $u['id']) ?>
-                <?php else: ?>
-                    <?= action_dropdown('user_view.php?id=' . $u['id'], null, null, 0) ?>
-                <?php endif; ?>
+                <?php
+                // ویرایش: مدیر شعبه برای همهٔ کاربران (به‌جز ادمین/مدیر شعبه).
+                // حذف: فقط کاربرانِ شعبهٔ خودش (can_manage_target_user).
+                $canEditRow   = (int) $u['id'] !== 1 && can_edit_target_user($u);
+                $canDeleteRow = (int) $u['id'] !== 1 && can_manage_target_user($u);
+                ?>
+                <?= action_dropdown(
+                    'user_view.php?id=' . (int) $u['id'],
+                    $canEditRow ? 'user_form.php?id=' . (int) $u['id'] : null,
+                    $canDeleteRow ? 'delete_user.php' : null,
+                    $canDeleteRow ? (int) $u['id'] : 0
+                ) ?>
             </td>
         </tr>
     <?php endforeach; ?>

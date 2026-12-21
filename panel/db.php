@@ -64,11 +64,14 @@ function db() {
             ensureScanAppointmentsTable($pdo);
             ensureScanBodyTypes($pdo);
             ensureFixtureTypes($pdo);
+            ensureSitePricesRequiresConnectionColumn($pdo);
             ensureServicePricingColumns($pdo);
             ensureAlignerSchema($pdo);
             ensureUserClinicsTable($pdo);
             ensureCasesClinicColumn($pdo);
             ensureBranchReceivableCharset($pdo);
+            ensureDesignerHierarchyColumns($pdo);
+            ensureFileAccessGrantsTable($pdo);
         } catch (Throwable $e) {}
     }
     return $pdo;
@@ -263,6 +266,32 @@ function ensureSitePricesRequiresScanBodyColumn($pdo) {
 }
 
 /**
+ * site_prices.requires_connection_type — خدماتی که هنگام ثبت/ویرایش کیس فیلدِ
+ * «نوع اتصال» را لازم دارند. مقدار پیش‌فرض ۰.
+ * ⚠️ در اولین ساختِ ستون، خدماتی که قبلاً requires_scan_body=۱ داشتند هم ۱ می‌شوند
+ * تا رفتار قبلی (نمایش «نوع اتصال» همراه اسکن‌بادی) حفظ شود.
+ */
+function ensureSitePricesRequiresConnectionColumn($pdo) {
+    try {
+        $stmt = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'site_prices' AND COLUMN_NAME = 'requires_connection_type'");
+        $stmt->execute([DB_NAME]);
+        $row = $stmt->fetch();
+        if (empty($row) || (int) $row['cnt'] === 0) {
+            try {
+                $pdo->exec("ALTER TABLE site_prices ADD COLUMN requires_connection_type TINYINT(1) NOT NULL DEFAULT 0 AFTER requires_fixture_type");
+            } catch (Throwable $e) {
+                $pdo->exec("ALTER TABLE site_prices ADD COLUMN requires_connection_type TINYINT(1) NOT NULL DEFAULT 0");
+            }
+            try {
+                $pdo->exec("UPDATE site_prices SET requires_connection_type = 1 WHERE requires_scan_body = 1");
+            } catch (Throwable $e) {}
+        }
+    } catch (Throwable $e) {
+        error_log('ensureSitePricesRequiresConnectionColumn failed: ' . $e->getMessage());
+    }
+}
+
+/**
  * site_prices.default_design_fee — «فی طراحی پیش‌فرض» هر خدمت (فی هر واحد، نه جمع کل).
  * اگر برای خدمت، نرخِ طراحیِ اختصاصیِ طراح وجود نداشت، فی طراحی از این عدد می‌آید.
  * مقدار پیش‌فرض NULL = بدون پیش‌فرض (رفتار قبلی).
@@ -310,6 +339,38 @@ function serviceScanBodyMap(): array {
         }
     } catch (Throwable $e) {
         // ستون هنوز ساخته نشده — همه false
+    }
+    return $out;
+}
+
+/**
+ * آیا خدمتِ داده‌شده نیازمند انتخاب «نوع اتصال» است؟
+ * (تیکِ «نیازمند انتخاب نحوهٔ اتصال» در price_form.php)
+ */
+function serviceRequiresConnectionType(?int $serviceId, ?array $priceRow = null): bool {
+    if ($serviceId === null || $serviceId <= 0) return false;
+    if ($priceRow !== null) {
+        return !empty($priceRow['requires_connection_type']);
+    }
+    try {
+        $st = db()->prepare('SELECT requires_connection_type FROM site_prices WHERE id = ? LIMIT 1');
+        $st->execute([(int) $serviceId]);
+        $v = $st->fetchColumn();
+        return $v !== false && (int) $v === 1;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/** نقشهٔ id → 0/1 برای «نوع اتصال» (برای فرمِ کیس — یک کوئری). */
+function serviceConnectionTypeMap(): array {
+    $out = [];
+    try {
+        foreach (db()->query('SELECT id, requires_connection_type FROM site_prices')->fetchAll() as $r) {
+            $out[(int) $r['id']] = (int) (!empty($r['requires_connection_type']));
+        }
+    } catch (Throwable $e) {
+        // ستون هنوز ساخته نشده
     }
     return $out;
 }
@@ -879,6 +940,13 @@ function userCanViewCase(int $caseId, ?array $user = null, ?array $case = null):
         if (!empty($case[$col]) && (int) $case[$col] === $uid) return true;
     }
 
+    // ۱.۱) مدیر طراح: کیس‌های طراحانِ زیرمجموعهٔ خودش (طراحی به او محول شده و
+    //      بعد به زیرمجموعه رسیده). بدون این بند، مدیر طراح فقط کیس‌های خودش را می‌دید.
+    if (!empty($case['designer_id']) && isDesignManagerUser($user)
+        && in_array((int) $case['designer_id'], designerScopeIds($user), true)) {
+        return true;
+    }
+
     // ۲) کلینیک: کیس‌های پزشکانِ زیرمجموعه
     if ($role === 'clinic' && function_exists('getClinicScope')) {
         $sc = getClinicScope('c');
@@ -1241,7 +1309,7 @@ function getUninvoicedAlignerDeliveriesForDoctor(int $doctorId, string $from, st
     if ($doctorId <= 0) return [];
     try {
         $st = db()->prepare(
-            'SELECT d.*, c.patient_name, c.doctor_id, c.service_id, c.branch_id,
+            "SELECT d.*, c.patient_name, c.doctor_id, c.service_id, c.branch_id,
                     p.title AS plan_title
                FROM case_aligner_deliveries d
                JOIN cases c ON c.id = d.case_id
@@ -1249,8 +1317,9 @@ function getUninvoicedAlignerDeliveriesForDoctor(int $doctorId, string $from, st
               WHERE c.doctor_id = ?
                 AND d.invoice_id IS NULL
                 AND COALESCE(d.legacy_imported, 0) = 0
+                AND COALESCE(c.case_type, 'doctor') <> 'lab_in'
                 AND d.delivered_date BETWEEN ? AND ?
-           ORDER BY d.delivered_date ASC, d.id ASC'
+           ORDER BY d.delivered_date ASC, d.id ASC"
         );
         $st->execute([$doctorId, $from, $to]);
         return $st->fetchAll();
@@ -1289,6 +1358,111 @@ function addCaseAlignerDelivery(int $caseId, string $deliveredDate, array $d, ?i
             $userId,
         ]);
         return (int) db()->lastInsertId();
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
+/** جمعِ یک فاکتورِ پزشک را از روی ردیف‌هایش دوباره حساب می‌کند. */
+function recalcInvoiceTotal(int $invoiceId): void {
+    if ($invoiceId <= 0) return;
+    try {
+        $st = db()->prepare('SELECT COALESCE(SUM(total_amount),0) FROM invoice_items WHERE invoice_id = ?');
+        $st->execute([$invoiceId]);
+        db()->prepare('UPDATE doctor_invoices SET total_amount = ? WHERE id = ?')
+            ->execute([(float) $st->fetchColumn(), $invoiceId]);
+    } catch (Throwable $e) {
+        // جدول/ستون در دسترس نیست — بی‌خطر
+    }
+}
+
+/**
+ * همگام‌سازیِ ردیفِ فاکتور با تحویلِ الاینر (وقتی تحویل قبلاً فاکتور شده است).
+ * عنوان، توضیح، تعداد، فی و مبلغِ ردیف به‌روز می‌شود و جمعِ فاکتور دوباره حساب می‌شود.
+ */
+function syncAlignerDeliveryInvoiceItem(array $d): void {
+    $invoiceId = (int) ($d['invoice_id'] ?? 0);
+    $itemId    = (int) ($d['invoice_item_id'] ?? 0);
+    if ($invoiceId <= 0 || $itemId <= 0) return;
+    try {
+        $qty = (int) ($d['upper_qty'] ?? 0) + (int) ($d['lower_qty'] ?? 0);
+        db()->prepare(
+            'UPDATE invoice_items
+                SET item_title = ?, item_description = ?, quantity = ?, unit_price = ?, total_amount = ?
+              WHERE id = ? AND invoice_id = ?'
+        )->execute([
+            alignerDeliveryTitle($d),
+            'کیس #' . (int) ($d['case_id'] ?? 0) . ' — تاریخ تحویل: ' . toJalaliDateFormatted((string) ($d['delivered_date'] ?? '')),
+            $qty > 0 ? $qty : 1,
+            (float) ($d['unit_price'] ?? 0),
+            (float) ($d['amount'] ?? 0),
+            $itemId,
+            $invoiceId,
+        ]);
+        recalcInvoiceTotal($invoiceId);
+    } catch (Throwable $e) {
+        // ردیفِ فاکتور قابل ویرایش نبود — خودِ تحویل تغییر می‌کند
+    }
+}
+
+/**
+ * ویرایشِ یک تحویلِ الاینر (تاریخ، از مرحله، تعداد، فی و توضیح).
+ * اگر تحویل فاکتور شده باشد، ردیفِ فاکتور هم همگام می‌شود.
+ */
+function updateCaseAlignerDelivery(int $id, string $deliveredDate, array $d, ?int $userId = null): bool {
+    if ($id <= 0 || $deliveredDate === '') return false;
+    $upFrom = isset($d['upper_from']) && $d['upper_from'] !== '' ? (int) $d['upper_from'] : null;
+    $upTo   = isset($d['upper_to'])   && $d['upper_to']   !== '' ? (int) $d['upper_to']   : null;
+    $loFrom = isset($d['lower_from']) && $d['lower_from'] !== '' ? (int) $d['lower_from'] : null;
+    $loTo   = isset($d['lower_to'])   && $d['lower_to']   !== '' ? (int) $d['lower_to']   : null;
+    $upQty  = ($upFrom !== null && $upTo !== null && $upTo >= $upFrom) ? ($upTo - $upFrom + 1) : 0;
+    $loQty  = ($loFrom !== null && $loTo !== null && $loTo >= $loFrom) ? ($loTo - $loFrom + 1) : 0;
+    if ($upQty === 0 && $loQty === 0) return false;
+    $unit   = (float) ($d['unit_price'] ?? 0);
+    $amount = $unit * ($upQty + $loQty);
+    try {
+        db()->prepare(
+            'UPDATE case_aligner_deliveries
+                SET delivered_date = ?, upper_from = ?, upper_to = ?, lower_from = ?, lower_to = ?,
+                    upper_qty = ?, lower_qty = ?, unit_price = ?, amount = ?, service_id = ?, note = ?
+              WHERE id = ?'
+        )->execute([
+            $deliveredDate, $upFrom, $upTo, $loFrom, $loTo,
+            $upQty, $loQty, $unit, $amount,
+            !empty($d['service_id']) ? (int) $d['service_id'] : null,
+            isset($d['note']) ? mb_substr((string) $d['note'], 0, 250) : null,
+            $id,
+        ]);
+        $st = db()->prepare('SELECT * FROM case_aligner_deliveries WHERE id = ? LIMIT 1');
+        $st->execute([$id]);
+        $row = $st->fetch();
+        if ($row) syncAlignerDeliveryInvoiceItem($row);
+        return true;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/**
+ * حذفِ یک تحویلِ الاینر. اگر فاکتور شده باشد ردیفِ فاکتور هم حذف و جمعِ فاکتور بازمحاسبه می‌شود.
+ * @return int شناسهٔ فاکتوری که تغییر کرد (۰ = فاکتوری نبود)
+ */
+function deleteCaseAlignerDelivery(int $id): int {
+    if ($id <= 0) return 0;
+    try {
+        $st = db()->prepare('SELECT * FROM case_aligner_deliveries WHERE id = ? LIMIT 1');
+        $st->execute([$id]);
+        $row = $st->fetch();
+        if (!$row) return 0;
+        $invoiceId = (int) ($row['invoice_id'] ?? 0);
+        $itemId    = (int) ($row['invoice_item_id'] ?? 0);
+        db()->prepare('DELETE FROM case_aligner_deliveries WHERE id = ?')->execute([$id]);
+        if ($invoiceId > 0 && $itemId > 0) {
+            db()->prepare('DELETE FROM invoice_items WHERE id = ? AND invoice_id = ?')->execute([$itemId, $invoiceId]);
+            recalcInvoiceTotal($invoiceId);
+            return $invoiceId;
+        }
+        return 0;
     } catch (Throwable $e) {
         return 0;
     }
@@ -2080,12 +2254,352 @@ function canAccessDoctorFinancially(int $doctorId): bool {
 function getAllDesigners(): array {
     $bid = currentBranchId();
     if ($bid === null) {
-        $stmt = db()->query("SELECT id, full_name, is_default_designer FROM users WHERE is_designer=1 AND active=1 ORDER BY is_default_designer DESC, full_name");
+        $stmt = db()->query("SELECT id, full_name, is_default_designer, is_design_manager FROM users WHERE is_designer=1 AND active=1 ORDER BY is_default_designer DESC, full_name");
         return $stmt->fetchAll();
     }
-    $stmt = db()->prepare("SELECT id, full_name, is_default_designer FROM users WHERE is_designer=1 AND active=1 AND (branch_id = ? OR is_default_designer = 1) ORDER BY is_default_designer DESC, full_name");
+    $stmt = db()->prepare("SELECT id, full_name, is_default_designer, is_design_manager FROM users WHERE is_designer=1 AND active=1 AND (branch_id = ? OR is_default_designer = 1) ORDER BY is_default_designer DESC, full_name");
     $stmt->execute([$bid]);
     return $stmt->fetchAll();
+}
+
+// =====================================================
+// سلسله‌مراتبِ طراحی — «مدیر طراح» و «طراحِ زیرمجموعه»
+// =====================================================
+// هر طراح می‌تواند یک «مدیر طراح» داشته باشد (users.design_manager_id) و هر مدیر
+// طراح پرچمِ users.is_design_manager = 1 را دارد.
+//   • مدیر طراح: کیس‌های همهٔ طراحانِ زیرمجموعه‌اش را می‌بیند و می‌تواند طراحی را
+//     بین آن‌ها جابه‌جا کند (یا از آن‌ها بگیرد).
+//   • طراح ساده: فقط کیس‌های خودش را می‌بیند و فقط نامِ طراحانِ هم‌تیمی/زیرمجموعهٔ
+//     مدیرِ خودش را می‌بیند (نامِ بقیهٔ طراح‌ها برایش ماسک می‌شود).
+
+/**
+ * ستون‌های سلسله‌مراتبِ طراحی را در صورت نبود می‌سازد (دیتابیس‌های قدیمی).
+ * ساختِ خودکار لازم است چون این صفحه‌ها ممکن است روی دیتابیس‌های قدیمی هم اجرا شوند.
+ */
+function ensureDesignerHierarchyColumns($pdo) {
+    foreach ([
+        'is_design_manager' => "TINYINT(1) NOT NULL DEFAULT 0",
+        'design_manager_id' => "INT NULL DEFAULT NULL",
+    ] as $col => $def) {
+        try {
+            $st = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users' AND COLUMN_NAME = ?");
+            $st->execute([DB_NAME, $col]);
+            $row = $st->fetch();
+            if (empty($row) || (int) $row['cnt'] === 0) {
+                $pdo->exec("ALTER TABLE users ADD COLUMN {$col} {$def}");
+            }
+        } catch (Throwable $e) {
+            // ستون از قبل هست یا دسترسی ALTER نداریم — بی‌خطر
+        }
+    }
+}
+
+/** آیا این کاربر «مدیر طراح» است؟ */
+function isDesignManagerUser(?array $user = null): bool {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return false;
+    return !empty($user['is_design_manager']);
+}
+
+/** آیا این کاربر (به هر شکلی) طراح حساب می‌شود؟ (نقشِ designer یا تیکِ is_designer) */
+function isDesignerCapable(?array $user = null): bool {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return false;
+    return (($user['role'] ?? '') === 'designer') || !empty($user['is_designer']);
+}
+
+/** شناسهٔ طراحانِ زیرمجموعهٔ یک «مدیر طراح» (بدون خودِ مدیر). */
+function getSubDesignerIds(int $managerId): array {
+    if ($managerId <= 0) return [];
+    // کشِ درون‌درخواستی — در لیستِ کیس‌ها برای هر ردیف صدا زده می‌شود.
+    static $cache = [];
+    if (isset($cache[$managerId])) return $cache[$managerId];
+    try {
+        $st = db()->prepare('SELECT id FROM users WHERE design_manager_id = ? AND id <> ? AND is_designer = 1 ORDER BY full_name');
+        $st->execute([$managerId, $managerId]);
+        $cache[$managerId] = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+    } catch (Throwable $e) {
+        $cache[$managerId] = [];   // ستون هنوز ساخته نشده (دیتابیس قدیمی)
+    }
+    return $cache[$managerId];
+}
+
+/** شناسهٔ «مدیر طراحِ» یک طراح (۰ = ندارد). */
+function getDesignerManagerId(int $designerId): int {
+    if ($designerId <= 0) return 0;
+    static $cache = [];
+    if (isset($cache[$designerId])) return $cache[$designerId];
+    try {
+        $st = db()->prepare('SELECT design_manager_id FROM users WHERE id = ? LIMIT 1');
+        $st->execute([$designerId]);
+        $v = $st->fetchColumn();
+        $cache[$designerId] = ($v === false || $v === null) ? 0 : (int) $v;
+    } catch (Throwable $e) {
+        $cache[$designerId] = 0;
+    }
+    return $cache[$designerId];
+}
+
+/**
+ * طراحانی که این کاربر مجاز به دیدن/مدیریتِ کیس‌هایشان است:
+ *   • مدیر طراح → خودش + طراحانِ زیرمجموعه
+ *   • طراح      → فقط خودش
+ *   • بقیه      → []
+ * @return int[]
+ */
+function designerScopeIds(?array $user = null): array {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user || !isDesignerCapable($user)) return [];
+    // مدیران سیستم/شعبه محدود به تیم نیستند (همه‌چیز را می‌بینند).
+    if (in_array($user['role'] ?? '', ['admin', 'branch_admin'], true)) return [];
+    $id = (int) ($user['id'] ?? 0);
+    if ($id <= 0) return [];
+    static $cache = [];
+    if (isset($cache[$id])) return $cache[$id];
+    $cache[$id] = isDesignManagerUser($user)
+        ? array_values(array_unique(array_merge([$id], getSubDesignerIds($id))))
+        : [$id];
+    return $cache[$id];
+}
+
+/**
+ * طراحانِ قابل انتخاب برای «محول کردنِ طراحی» به کاربرِ جاری.
+ *   • مدیر کل/مدیر شعبه/کارمند/منشی/تکنسین یا هر کسی با مجوزِ edit_cases → همهٔ طراحان
+ *     (همان رفتارِ قبلیِ getAllDesigners).
+ *   • مدیر طراح / طراح → فقط خودش و طراحانِ زیرمجموعه‌اش.
+ */
+function getAssignableDesigners(?array $user = null): array {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return [];
+
+    $role = (string) ($user['role'] ?? '');
+    $isDesignerOnly = isDesignerCapable($user)
+        && !in_array($role, ['admin', 'branch_admin', 'staff', 'secretary', 'technician'], true)
+        && !(function_exists('has_permission') && has_permission('edit_cases'));
+
+    if (!$isDesignerOnly) return getAllDesigners();
+
+    $ids = designerScopeIds($user);
+    if (empty($ids)) return [];
+    $ph = implode(',', array_fill(0, count($ids), '?'));
+    try {
+        $st = db()->prepare("SELECT id, full_name, is_default_designer, is_design_manager
+                               FROM users
+                              WHERE id IN ({$ph}) AND active = 1
+                              ORDER BY (id = ?) DESC, full_name ASC");
+        $st->execute(array_merge($ids, [(int) $user['id']]));
+        return $st->fetchAll();
+    } catch (Throwable $e) {
+        // ستونِ design_manager_id موجود نیست → بدون ORDER BY
+        $st = db()->prepare("SELECT id, full_name, is_default_designer, is_design_manager FROM users WHERE id IN ({$ph}) AND active = 1");
+        $st->execute($ids);
+        return $st->fetchAll();
+    }
+}
+
+/** نامِ مدیر طراحِ یک طراح (برای نمایش در فرم کاربر) — '' اگر نداشته باشد. */
+function designManagerName(?int $designerId): string {
+    $mid = getDesignerManagerId((int) $designerId);
+    if ($mid <= 0) return '';
+    try {
+        $st = db()->prepare('SELECT full_name FROM users WHERE id = ? LIMIT 1');
+        $st->execute([$mid]);
+        $v = $st->fetchColumn();
+        return $v === false ? '' : (string) $v;
+    } catch (Throwable $e) {
+        return '';
+    }
+}
+
+/** همهٔ «مدیران طراح» فعال (برای لیستِ انتخاب در فرم کاربر). */
+function getAllDesignManagers(): array {
+    try {
+        return db()->query("SELECT id, full_name FROM users WHERE is_design_manager = 1 AND active = 1 ORDER BY full_name")->fetchAll();
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/**
+ * آیا کاربرِ جاری می‌تواند طراحیِ این کیس را به کسی محول کند؟
+ *
+ * قاعدهٔ کسب‌وکار:
+ *   • مدیر کل/مدیر شعبه/کارمند/منشی/تکنسین (یا هر کسی با edit_cases) → همهٔ کیس‌ها.
+ *   • مدیر طراح → فقط کیس‌هایی که طراحشان خودش یا یکی از زیرمجموعه‌هایش است
+ *     (یعنی توسط مدیر شعبه/ادمین/کارمند به او محول شده و بعد به زیرمجموعه رسیده).
+ *   • طراح ساده → اجازهٔ محول کردن ندارد.
+ */
+function canAssignDesignerOnCase(?array $case, ?array $user = null): bool {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return false;
+    $role = (string) ($user['role'] ?? '');
+    if (in_array($role, ['admin', 'branch_admin', 'staff', 'secretary', 'technician'], true)) return true;
+    if (function_exists('has_permission') && has_permission('edit_cases')) return true;
+    if (!isDesignManagerUser($user)) return false;
+    $designerId = (int) ($case['designer_id'] ?? 0);
+    if ($designerId <= 0) return false;
+    return in_array($designerId, designerScopeIds($user), true);
+}
+
+// =====================================================
+// حریم خصوصیِ فایل‌های طراحان (۲۰۲۶-۱۲-۱۲)
+// =====================================================
+// فایلی که یک «طراح» آپلود کرده برای طراحانِ دیگر پنهان است، مگر:
+//   • خودش باشد یا آپلودکننده در تیمِ او باشد (زیرمجموعه/مدیرِ خودش)،
+//   • آپلودکننده اصلاً طراح نباشد (کارمند/پزشک/باکراتوار/…)،
+//   • مدیر شعبه یا ادمین صریحاً برای «همان فایل» به او دسترسی داده باشد
+//     (جدولِ file_access_grants).
+// در همهٔ نقاطِ نمایش/دانلود/جست‌وجوی فایل اعمال می‌شود.
+
+/** جدولِ «دسترسیِ صریح به فایل» را در صورت نبود می‌سازد. */
+function ensureFileAccessGrantsTable($pdo) {
+    try {
+        $st = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'file_access_grants'");
+        $st->execute([DB_NAME]);
+        $row = $st->fetch();
+        if (empty($row) || (int) $row['cnt'] === 0) {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS file_access_grants (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                file_kind VARCHAR(16) NOT NULL,
+                file_id INT NOT NULL,
+                user_id INT NOT NULL,
+                granted_by INT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_file_grant (file_kind, file_id, user_id),
+                KEY idx_fag_user (user_id),
+                KEY idx_fag_file (file_kind, file_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+        }
+    } catch (Throwable $e) {
+        error_log('ensureFileAccessGrantsTable failed: ' . $e->getMessage());
+    }
+}
+
+/** آیا کاربرِ داده‌شده «طراح» محسوب می‌شود؟ (نقش یا تیکِ is_designer — با کش) */
+function userIsDesignerById(int $userId): bool {
+    if ($userId <= 0) return false;
+    static $cache = [];
+    if (isset($cache[$userId])) return $cache[$userId];
+    try {
+        $st = db()->prepare("SELECT (role = 'designer' OR is_designer = 1) AS d FROM users WHERE id = ? LIMIT 1");
+        $st->execute([$userId]);
+        $v = $st->fetchColumn();
+        $cache[$userId] = ($v !== false && (int) $v === 1);
+    } catch (Throwable $e) {
+        $cache[$userId] = false;
+    }
+    return $cache[$userId];
+}
+
+/** آیا برای این فایل و این کاربر دسترسیِ صریح ثبت شده است؟ */
+function hasFileAccessGrant(string $kind, int $fileId, ?int $userId = null): bool {
+    $userId = (int) ($userId ?? 0);
+    if ($userId <= 0 || $fileId <= 0) return false;
+    try {
+        $st = db()->prepare('SELECT 1 FROM file_access_grants WHERE file_kind = ? AND file_id = ? AND user_id = ? LIMIT 1');
+        $st->execute([$kind, $fileId, $userId]);
+        return (bool) $st->fetchColumn();
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/** ثبتِ دسترسیِ صریح (idempotent). */
+function grantFileAccess(string $kind, int $fileId, int $userId, ?int $granterId = null): void {
+    if ($fileId <= 0 || $userId <= 0) return;
+    try {
+        db()->prepare('INSERT IGNORE INTO file_access_grants (file_kind, file_id, user_id, granted_by, created_at) VALUES (?, ?, ?, ?, NOW())')
+            ->execute([$kind, $fileId, $userId, $granterId]);
+    } catch (Throwable $e) {
+        error_log('grantFileAccess failed: ' . $e->getMessage());
+    }
+}
+
+/** حذفِ دسترسیِ صریح. */
+function revokeFileAccess(string $kind, int $fileId, int $userId): void {
+    if ($fileId <= 0 || $userId <= 0) return;
+    try {
+        db()->prepare('DELETE FROM file_access_grants WHERE file_kind = ? AND file_id = ? AND user_id = ?')
+            ->execute([$kind, $fileId, $userId]);
+    } catch (Throwable $e) {
+    }
+}
+
+/** لیستِ کاربرانی که برای این فایل دسترسیِ صریح دارند. */
+function fileAccessGrantUserIds(string $kind, int $fileId): array {
+    if ($fileId <= 0) return [];
+    try {
+        $st = db()->prepare('SELECT user_id FROM file_access_grants WHERE file_kind = ? AND file_id = ?');
+        $st->execute([$kind, $fileId]);
+        return array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/**
+ * آیا فایلی که «آپلودکننده‌اش» این کاربر است برای کاربرِ جاری قابلِ دیدن است؟
+ * (قاعده فقط روی طراحان اعمال می‌شود؛ بقیهٔ نقش‌ها مثل قبل.)
+ */
+function canSeeFileUploadedBy(?int $uploaderId, ?array $user = null): bool {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return false;
+    if (!isDesignerCapable($user)) return true;   // قاعده فقط برای طراحان
+    if (in_array($user['role'] ?? '', ['admin', 'branch_admin'], true)) return true;
+    $uploaderId = (int) ($uploaderId ?? 0);
+    if ($uploaderId <= 0) return true;            // آپلودکنندهٔ نامشخص (فایل‌های قدیمی)
+    $me = (int) ($user['id'] ?? 0);
+    if ($uploaderId === $me) return true;
+    if (in_array($uploaderId, designerScopeIds($user), true)) return true;   // تیمِ خودش
+    if ($uploaderId === getDesignerManagerId($me)) return true;             // مدیرِ خودش
+    // آپلودکننده طراح نیست → محدودیتی ندارد
+    return !userIsDesignerById($uploaderId);
+}
+
+/**
+ * آیا کاربرِ جاری مجاز به دیدنِ یک «فایلِ مشخص» است؟
+ * @param string $kind 'case_file' یا 'user_upload'
+ */
+function canSeeDesignerFile(string $kind, int $fileId, ?int $uploaderId, ?array $user = null): bool {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user) return false;
+    if (!isDesignerCapable($user)) return true;
+    if (in_array($user['role'] ?? '', ['admin', 'branch_admin'], true)) return true;
+    if (canSeeFileUploadedBy($uploaderId, $user)) return true;
+    return hasFileAccessGrant($kind, $fileId, (int) $user['id']);
+}
+
+/**
+ * شرطِ SQLِ «فایل‌های قابلِ دیدن» برای فهرست‌ها/جست‌وجوها.
+ * فقط روی کاربرانِ طراح اثر دارد؛ برای بقیه '1=1' برمی‌گردد.
+ *
+ * @param string $kind        'case_file' | 'user_upload'
+ * @param string $fileIdCol   مثلا 'cf.id'
+ * @param string $uploaderCol مثلا 'cf.uploader_id'
+ * @return array{sql:string, params:array}
+ */
+function fileVisibilityScopeSql(string $kind, string $fileIdCol, string $uploaderCol, ?array $user = null): array {
+    $user = $user ?: (function_exists('current_user') ? current_user() : null);
+    if (!$user || !isDesignerCapable($user)) return ['sql' => '1=1', 'params' => []];
+    if (in_array($user['role'] ?? '', ['admin', 'branch_admin'], true)) return ['sql' => '1=1', 'params' => []];
+
+    $fileIdCol   = preg_replace('/[^a-zA-Z0-9_.]/', '', $fileIdCol) ?: 'cf.id';
+    $uploaderCol = preg_replace('/[^a-zA-Z0-9_.]/', '', $uploaderCol) ?: 'cf.uploader_id';
+
+    $me = (int) ($user['id'] ?? 0);
+    $allowed = designerScopeIds($user);
+    $managerId = getDesignerManagerId($me);
+    if ($managerId > 0) $allowed[] = $managerId;
+    $allowed = array_values(array_unique(array_filter(array_map('intval', $allowed))));
+    if (empty($allowed)) $allowed = [$me];
+
+    $ph = implode(',', array_fill(0, count($allowed), '?'));
+    $sql = "({$uploaderCol} IS NULL OR {$uploaderCol} = 0"
+         . " OR {$uploaderCol} IN ({$ph})"
+         . " OR {$uploaderCol} NOT IN (SELECT uid.id FROM users uid WHERE uid.is_designer = 1 OR uid.role = 'designer')"
+         . " OR EXISTS (SELECT 1 FROM file_access_grants g WHERE g.file_kind = ? AND g.file_id = {$fileIdCol} AND g.user_id = ?))";
+    $params = array_merge($allowed, [$kind, $me]);
+    return ['sql' => $sql, 'params' => $params];
 }
 
 /**
@@ -3668,17 +4182,77 @@ function savePayment($data) {
         $existingInvoiceIds = [];
     }
 
-    // Update payment-invoice links
-    $del = db()->prepare('DELETE FROM doctor_payment_invoices WHERE payment_id = ?');
-    $del->execute([$paymentId]);
-    $ins = db()->prepare('INSERT INTO doctor_payment_invoices (payment_id, invoice_id, amount_applied) VALUES (?, ?, ?)');
-    foreach ($invoiceIds as $invoiceId) {
-        $ins->execute([$paymentId, (int) $invoiceId, $data['amount_applied'] ?? $data['amount']]);
-    }
+    // ── تخصیصِ مبلغِ پرداخت به فاکتورهای انتخاب‌شده ──
+    // ⚠️ باگ (رفع‌شده ۲۰۲۶-۱۱-۳۰): این‌جا برای هر فاکتور **کلِ مبلغِ پرداخت** در
+    // amount_applied نوشته می‌شد؛ پرداختِ ۹۵٬۵۰۰٬۰۰۰ روی دو فاکتورِ ۸۶ و ۹٬۵ میلیونی
+    // «۱۹۱ میلیون پرداخت‌شده» نشان می‌داد و بدهی را ۹۵٬۵۰۰٬۰۰۰ کم می‌شمرد.
+    // حالا تخصیص در `allocatePaymentToInvoices()` انجام می‌شود (منبعِ واحد).
+    $explicit = isset($data['amount_applied']) && $data['amount_applied'] !== ''
+        ? (float) $data['amount_applied']
+        : null;
+    allocatePaymentToInvoices($paymentId, (float) $data['amount'], $invoiceIds, $explicit);
 
     $affectedInvoiceIds = array_values(array_unique(array_merge($existingInvoiceIds, $invoiceIds)));
     refreshInvoicePaymentStatuses($affectedInvoiceIds);
     return $paymentId;
+}
+
+/**
+ * تخصیصِ مبلغِ یک پرداخت به فاکتورهای انتخابی — منبعِ واحد (ثبت/ویرایش + اصلاحِ داده).
+ *
+ * قاعده:
+ *   • فاکتورها به ترتیبِ تاریخِ فاکتور (قدیمی‌تر اول) سهم می‌گیرند.
+ *   • هر فاکتور حداکثر تا «ماندهٔ» خودش سهم می‌گیرد (مبلغ − پرداخت‌های دیگر).
+ *   • باقی‌مانده (بیش‌پرداخت) روی فاکتورِ آخر می‌نشیند تا
+ *     `SUM(amount_applied) == مبلغِ پرداخت` همیشه برقرار بماند.
+ *   • اگر فقط یک فاکتور انتخاب شده و مبلغِ دستی داده شده باشد، همان اعمال می‌شود.
+ *
+ * @param int        $paymentId  شناسهٔ پرداخت
+ * @param float      $amount     مبلغِ پرداخت
+ * @param int[]      $invoiceIds فاکتورهای انتخاب‌شده
+ * @param float|null $explicit   مبلغِ دستی (فقط حالتِ تک‌فاکتور)
+ */
+function allocatePaymentToInvoices(int $paymentId, float $amount, array $invoiceIds, ?float $explicit = null): void {
+    $invoiceIds = array_values(array_unique(array_filter(array_map('intval', $invoiceIds))));
+    db()->prepare('DELETE FROM doctor_payment_invoices WHERE payment_id = ?')->execute([$paymentId]);
+    if ($paymentId <= 0 || empty($invoiceIds)) {
+        return;
+    }
+
+    $ph = implode(',', array_fill(0, count($invoiceIds), '?'));
+    $st = db()->prepare("SELECT i.id, i.total_amount,
+                                COALESCE((SELECT SUM(pi2.amount_applied)
+                                            FROM doctor_payment_invoices pi2
+                                           WHERE pi2.invoice_id = i.id), 0) AS applied_other
+                           FROM doctor_invoices i
+                          WHERE i.id IN ($ph)
+                          ORDER BY i.invoice_date ASC, i.id ASC");
+    $st->execute($invoiceIds);
+    $invoices = $st->fetchAll();
+    if (empty($invoices)) {
+        return;
+    }
+
+    $ins   = db()->prepare('INSERT INTO doctor_payment_invoices (payment_id, invoice_id, amount_applied) VALUES (?, ?, ?)');
+    $pool  = round($amount, 2);
+    $last  = count($invoices) - 1;
+    $single = ($last === 0);
+
+    foreach ($invoices as $idx => $inv) {
+        $due = round(max(0.0, (float) $inv['total_amount'] - (float) $inv['applied_other']), 2);
+
+        if ($single && $explicit !== null) {
+            $alloc = round(max(0.0, $explicit), 2);
+        } elseif ($idx === $last) {
+            // باقی‌ماندهٔ پول روی فاکتورِ آخر (بیش‌پرداخت) تا جمعِ تخصیص = مبلغِ پرداخت
+            $alloc = round(max(0.0, $pool), 2);
+        } else {
+            $alloc = round(min($due, max(0.0, $pool)), 2);
+        }
+
+        $ins->execute([$paymentId, (int) $inv['id'], $alloc]);
+        $pool = round($pool - $alloc, 2);
+    }
 }
 
 /**
@@ -4387,15 +4961,17 @@ function getUninvoicedCasesForLabAll(int $labId, ?int $payerBranch = null): arra
     $stmt = db()->prepare('
         SELECT c.id, c.patient_name, c.received_date, c.doctor_id,
                c.case_type, c.lab_id, c.outsourced_lab_id, c.outsourced_rate, c.unit_price,
-               c.service_id, c.quantity,
+               c.service_id, c.quantity, c.status_id,
                c.outsourced_service_id, c.outsourced_qty,
                p.title  AS case_service_title,
                op.title AS side_service_title,
-               u.full_name AS doctor_name
+               u.full_name AS doctor_name,
+               cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p  ON c.service_id = p.id
         LEFT JOIN site_prices op ON c.outsourced_service_id = op.id
         LEFT JOIN users u ON c.doctor_id = u.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE (c.lab_id = ? OR c.outsourced_lab_id = ?)
           AND c.outsource_invoice_id IS NULL
           AND (
@@ -4563,10 +5139,11 @@ function compareInvoiceCaseByDoctorThenDate(array $a, array $b): int {
 function getUninvoicedCasesForClinic(int $clinicId, string $startDate, string $endDate): array {
     $scope = clinicCaseScope('c', $clinicId);
     $stmt = db()->prepare('
-        SELECT c.*, p.title AS service_title, u.full_name AS doctor_name
+        SELECT c.*, p.title AS service_title, u.full_name AS doctor_name, cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p ON c.service_id = p.id
         LEFT JOIN users u ON c.doctor_id = u.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE c.case_type IN ("doctor", "lab_out")
           AND c.invoice_id IS NULL
           AND c.received_date BETWEEN ? AND ?
@@ -4851,11 +5428,12 @@ function deleteOutsourceRate(int $id): void {
  */
 function getUninvoicedOutsourceCases(int $labId, string $startDate, string $endDate): array {
     $stmt = db()->prepare('
-        SELECT c.*, p.title AS service_title, os.title AS outsourced_service_title, u.full_name AS doctor_name
+        SELECT c.*, p.title AS service_title, os.title AS outsourced_service_title, u.full_name AS doctor_name, cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p ON c.service_id = p.id
         LEFT JOIN site_prices os ON c.outsourced_service_id = os.id
         LEFT JOIN users u ON c.doctor_id = u.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE c.outsource_invoice_id IS NULL
           AND c.received_date BETWEEN ? AND ?
           AND (
@@ -5198,11 +5776,12 @@ function getInboundReceivableAmount(array $case): float {
 function getUninvoicedInboundPartnerCases(?int $partnerBranchId, string $startDate, string $endDate): array {
     $bid = currentBranchId();
     if ($bid === null) $bid = 1;   // مدیر کل به‌عنوان شعبه‌ی اصلی/مرکزی صادر می‌کند
-    $sql = 'SELECT c.*, p.title AS service_title, os.title AS outsourced_service_title, u.full_name AS doctor_name
+    $sql = 'SELECT c.*, p.title AS service_title, os.title AS outsourced_service_title, u.full_name AS doctor_name, cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p ON c.service_id = p.id
         LEFT JOIN site_prices os ON c.outsourced_service_id = os.id
         LEFT JOIN users u ON c.doctor_id = u.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE c.source_branch_id = ?
           AND (c.branch_id IS NULL OR c.branch_id <> ?)
           AND c.receivable_invoice_id IS NULL';
@@ -5394,11 +5973,264 @@ function getBranchReceivableItems(int $receivableId): array {
     return $stmt->fetchAll();
 }
 
-function getAllBranchReceivables(): array {
+/**
+ * فهرست فاکتورهای طلب از شعبه‌های همکار.
+ * @param int|null $partnerBranchId فقط فاکتورهای یک شعبهٔ همکار مشخص (اختیاری)
+ */
+function getAllBranchReceivables(?int $partnerBranchId = null): array {
     $bid = currentBranchId();
-    $filter = $bid === null ? '' : ' WHERE r.branch_id = ' . (int) $bid;
-    $stmt = db()->query('SELECT r.*, b.name AS partner_branch_name FROM branch_receivables r LEFT JOIN branches b ON r.partner_branch_id = b.id' . $filter . ' ORDER BY r.invoice_date DESC, r.id DESC');
+    $where = [];
+    $params = [];
+    if ($bid !== null) {
+        $where[] = 'r.branch_id = ?';
+        $params[] = (int) $bid;
+    }
+    if ($partnerBranchId !== null && $partnerBranchId > 0) {
+        $where[] = 'r.partner_branch_id = ?';
+        $params[] = (int) $partnerBranchId;
+    }
+    $sql = 'SELECT r.*, b.name AS partner_branch_name FROM branch_receivables r LEFT JOIN branches b ON r.partner_branch_id = b.id'
+        . ($where ? ' WHERE ' . implode(' AND ', $where) : '')
+        . ' ORDER BY r.invoice_date DESC, r.id DESC';
+    $stmt = db()->prepare($sql);
+    $stmt->execute($params);
     return $stmt->fetchAll();
+}
+
+/**
+ * خلاصهٔ وضعیت مالی هر شعبهٔ همکار (به تفکیک شعبه).
+ *
+ * برای هر شعبهٔ همکار برمی‌گرداند:
+ *   invoice_count     تعداد فاکتور طلبِ صادرشده به آن شعبه
+ *   invoiced_total    جمع مبلغ فاکتورهای طلب
+ *   paid_total        جمع دریافتی‌ها (پول‌هایی که از آن شعبه گرفتیم)
+ *   remaining         ماندهٔ فاکتورها (invoiced_total − paid_total)
+ *   overpaid          بیش‌پرداخت (اگر paid_total از فاکتورها بیشتر باشد)
+ *   uninvoiced_count  تعداد کارهای بین‌شعبه‌ای که هنوز فاکتور طلب ندارند
+ *   uninvoiced_total  مبلغ همان کارها (قابل فاکتور کردن)
+ *   payable_invoice_count/ payable_total / payable_paid / payable_remaining
+ *                     فاکتورهایی که خودِ شعبهٔ همکار برای ما صادر کرده (بدهیِ ما به او)
+ *   net               خالص = (مانده طلب + کارِ فاکتورنشده) − بدهیِ ما به آن شعبه
+ *   last_invoice_date آخرین تاریخ فاکتور
+ *
+ * @param int|null $branchId شعبهٔ بیننده (null = مدیر کل → همهٔ شعبه‌ها)
+ * @return array<int,array<string,mixed>> کلید آرایه = شناسهٔ شعبهٔ همکار
+ */
+function getBranchReceivablePartnerSummary(?int $branchId = null): array {
+    $bid = $branchId ?? currentBranchId();   // null = مدیر کل
+    $isRoot = ($bid === null);
+    $rows = [];
+
+    $ensure = static function (int $id) use (&$rows): void {
+        if ($id <= 0) return;
+        if (!isset($rows[$id])) {
+            $rows[$id] = [
+                'partner_branch_id'    => $id,
+                'partner_branch_name'  => null,
+                'invoice_count'        => 0,
+                'invoiced_total'       => 0.0,
+                'paid_total'           => 0.0,
+                'remaining'            => 0.0,
+                'overpaid'             => 0.0,
+                'uninvoiced_count'     => 0,
+                'uninvoiced_total'     => 0.0,
+                'payable_invoice_count'=> 0,
+                'payable_total'        => 0.0,
+                'payable_paid'         => 0.0,
+                'payable_remaining'    => 0.0,
+                'payable_overpaid'     => 0.0,
+                'net'                  => 0.0,
+                'last_invoice_date'    => null,
+            ];
+        }
+    };
+
+    // ── ۱) فاکتورهای طلبِ صادرشده (به تفکیک شعبهٔ همکار) ──
+    try {
+        $sql = 'SELECT r.partner_branch_id, b.name AS partner_branch_name,
+                       COUNT(*) AS invoice_count,
+                       COALESCE(SUM(r.total_amount), 0) AS invoiced_total,
+                       MAX(r.invoice_date) AS last_invoice_date
+                FROM branch_receivables r
+                LEFT JOIN branches b ON b.id = r.partner_branch_id';
+        $params = [];
+        if (!$isRoot) {
+            $sql .= ' WHERE r.branch_id = ?';
+            $params[] = (int) $bid;
+        }
+        $sql .= ' GROUP BY r.partner_branch_id, b.name';
+        $st = db()->prepare($sql);
+        $st->execute($params);
+        foreach ($st->fetchAll() as $r) {
+            $pid = (int) $r['partner_branch_id'];
+            $ensure($pid);
+            $rows[$pid]['partner_branch_name'] = $r['partner_branch_name'] ?: null;
+            $rows[$pid]['invoice_count']       = (int) $r['invoice_count'];
+            $rows[$pid]['invoiced_total']      = (float) $r['invoiced_total'];
+            $rows[$pid]['last_invoice_date']   = $r['last_invoice_date'] ?: null;
+        }
+    } catch (\Throwable $e) {
+    }
+
+    // ── ۲) دریافتی‌ها: پول‌هایی که از شعبهٔ همکار گرفته‌ایم ──
+    // (الف) دریافت‌های متصل به فاکتور طلب
+    try {
+        $sql = 'SELECT r.partner_branch_id, COALESCE(SUM(p.amount), 0) AS paid_total
+                FROM doctor_payments p
+                JOIN branch_receivables r ON r.id = p.branch_receivable_id
+                WHERE p.branch_receivable_id IS NOT NULL';
+        $params = [];
+        if (!$isRoot) {
+            $sql .= ' AND r.branch_id = ?';
+            $params[] = (int) $bid;
+        }
+        $sql .= ' GROUP BY r.partner_branch_id';
+        $st = db()->prepare($sql);
+        $st->execute($params);
+        foreach ($st->fetchAll() as $r) {
+            $pid = (int) $r['partner_branch_id'];
+            $ensure($pid);
+            $rows[$pid]['paid_total'] += (float) $r['paid_total'];
+        }
+    } catch (\Throwable $e) {
+    }
+    // (ب) دریافت‌های بدون فاکتور (ثبت مستقیم برای شعبه)
+    try {
+        $sql = "SELECT p.partner_branch_id, COALESCE(SUM(p.amount), 0) AS paid_total
+                FROM doctor_payments p
+                WHERE p.party_type = 'branch'
+                  AND p.partner_branch_id IS NOT NULL
+                  AND p.branch_receivable_id IS NULL";
+        $params = [];
+        if (!$isRoot) {
+            $sql .= ' AND p.branch_id = ?';
+            $params[] = (int) $bid;
+        }
+        $sql .= ' GROUP BY p.partner_branch_id';
+        $st = db()->prepare($sql);
+        $st->execute($params);
+        foreach ($st->fetchAll() as $r) {
+            $pid = (int) $r['partner_branch_id'];
+            $ensure($pid);
+            $rows[$pid]['paid_total'] += (float) $r['paid_total'];
+        }
+    } catch (\Throwable $e) {
+    }
+
+    // ── ۳) کارِ بین‌شعبه‌ای که هنوز فاکتور طلب ندارد (طلبِ آمادهٔ فاکتور) ──
+    try {
+        $sql = 'SELECT c.branch_id, c.case_type, c.quantity, c.outsourced_qty, c.total_price,
+                       c.service_id, c.outsourced_service_id, c.lab_id, c.outsourced_lab_id,
+                       c.outsourced_rate, c.id
+                FROM cases c
+                WHERE c.branch_id > 0
+                  AND c.source_branch_id IS NOT NULL
+                  AND c.source_branch_id <> c.branch_id
+                  AND c.receivable_invoice_id IS NULL';
+        $params = [];
+        if (!$isRoot) {
+            $sql .= ' AND c.source_branch_id = ?';
+            $params[] = (int) $bid;
+        }
+        $st = db()->prepare($sql);
+        $st->execute($params);
+        foreach ($st->fetchAll() as $c) {
+            $pid = (int) $c['branch_id'];   // شعبهٔ مالکِ کیس = شعبه‌ای که باید به ما بپردازد
+            $amt = getInboundReceivableAmount($c);
+            if ($amt <= 0) {
+                // بدون نرخ: مبلغ قابل محاسبه نیست، فقط تعداد را می‌شماریم
+                $ensure($pid);
+                $rows[$pid]['uninvoiced_count']++;
+                continue;
+            }
+            $ensure($pid);
+            $rows[$pid]['uninvoiced_count']++;
+            $rows[$pid]['uninvoiced_total'] += $amt;
+        }
+    } catch (\Throwable $e) {
+    }
+
+    // ── ۴) فاکتورهایی که خودِ شعبهٔ همکار برای ما صادر کرده (بدهیِ ما به او) ──
+    // فقط برای شعبهٔ بیننده معنا دارد (مدیر کل همهٔ فاکتورها را در جهتِ مقابل می‌بینید
+    // و جمع کردنِ دوباره باعث دوباره‌شماری می‌شود).
+    if (!$isRoot) {
+        try {
+            $st = db()->prepare('SELECT r.branch_id AS partner_id, b.name AS partner_name,
+                       COUNT(*) AS cnt,
+                       COALESCE(SUM(r.total_amount), 0) AS total_amount,
+                       COALESCE(SUM(COALESCE(pp.paid, 0)), 0) AS paid_amount
+                FROM branch_receivables r
+                LEFT JOIN branches b ON b.id = r.branch_id
+                LEFT JOIN (SELECT branch_receivable_id, SUM(amount) AS paid
+                           FROM doctor_payments
+                           WHERE branch_receivable_id IS NOT NULL
+                           GROUP BY branch_receivable_id) pp ON pp.branch_receivable_id = r.id
+                WHERE r.partner_branch_id = ? AND r.branch_id <> ?
+                GROUP BY r.branch_id, b.name');
+            $st->execute([(int) $bid, (int) $bid]);
+            foreach ($st->fetchAll() as $r) {
+                $pid = (int) $r['partner_id'];
+                $ensure($pid);
+                if (empty($rows[$pid]['partner_branch_name'])) {
+                    $rows[$pid]['partner_branch_name'] = $r['partner_name'] ?: null;
+                }
+                $rows[$pid]['payable_invoice_count'] = (int) $r['cnt'];
+                $rows[$pid]['payable_total']         = (float) $r['total_amount'];
+                $rows[$pid]['payable_paid']          = (float) $r['paid_amount'];
+            }
+        } catch (\Throwable $e) {
+        }
+    }
+
+    // نام شعبه‌هایی که فقط از راه کار/دریافتِ بدون فاکتور شناخته شده‌اند
+    $missingNames = [];
+    foreach ($rows as $pid => $row) {
+        if (empty($row['partner_branch_name'])) {
+            $missingNames[] = (int) $pid;
+        }
+    }
+    if ($missingNames) {
+        try {
+            $ph = implode(',', array_fill(0, count($missingNames), '?'));
+            $st = db()->prepare("SELECT id, name FROM branches WHERE id IN ($ph)");
+            $st->execute($missingNames);
+            foreach ($st->fetchAll() as $b) {
+                $rows[(int) $b['id']]['partner_branch_name'] = $b['name'];
+            }
+        } catch (\Throwable $e) {
+        }
+    }
+
+    // ── ۵) مانده/بیش‌پرداخت/خالص + مرتب‌سازی ──
+    foreach ($rows as $pid => $row) {
+        $diff = $row['invoiced_total'] - $row['paid_total'];
+        $rows[$pid]['remaining'] = $diff > 0 ? $diff : 0.0;
+        $rows[$pid]['overpaid']  = $diff < 0 ? -$diff : 0.0;
+
+        $pdiff = $row['payable_total'] - $row['payable_paid'];
+        $rows[$pid]['payable_remaining'] = $pdiff > 0 ? $pdiff : 0.0;
+        $rows[$pid]['payable_overpaid']  = $pdiff < 0 ? -$pdiff : 0.0;
+
+        // خالص از دید ما: مثبت = آنها به ما بدهکارند، منفی = ما به آنها بدهکاریم
+        $rows[$pid]['net'] = ($rows[$pid]['remaining'] + $row['uninvoiced_total'])
+                           - $rows[$pid]['payable_remaining'];
+
+        if (empty($rows[$pid]['partner_branch_name'])) {
+            $rows[$pid]['partner_branch_name'] = 'شعبه ' . $pid;
+        }
+    }
+
+    // بدهکارترین شعبه‌ها اول (بیشترین طلبِ ما)
+    uasort($rows, static function (array $a, array $b): int {
+        $na = (float) ($a['net'] ?? 0.0);
+        $nb = (float) ($b['net'] ?? 0.0);
+        if (abs($na - $nb) > 0.005) {
+            return $nb <=> $na;
+        }
+        return strcmp((string) ($b['last_invoice_date'] ?? ''), (string) ($a['last_invoice_date'] ?? ''));
+    });
+
+    return $rows;
 }
 
 /** Paid amount so far for a receivable invoice (از doctor_payments — مهاجرت ۰۸۹). */
@@ -5696,13 +6528,15 @@ function deleteDoctorPriceOverride($id) {
  */
 function getUninvoicedCasesForDoctor($doctor_id, $startDate, $endDate) {
     $stmt = db()->prepare('
-        SELECT c.*, p.title AS service_title
+        SELECT c.*, p.title AS service_title, cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p ON c.service_id = p.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE c.doctor_id = ?
           AND c.invoice_id IS NULL
           AND c.archived_at IS NULL
-          AND c.case_type IN ("doctor", "lab_out", "lab_in")
+          /* کیس «کار از لابراتوار همکار» (lab_in) طرف‌حسابش لابراتوار است، نه پزشک */
+          AND COALESCE(c.case_type, "doctor") IN ("doctor", "lab_out")
           AND c.received_date BETWEEN ? AND ?
         ORDER BY c.received_date ASC
     ');
@@ -5711,15 +6545,28 @@ function getUninvoicedCasesForDoctor($doctor_id, $startDate, $endDate) {
 }
 
 /**
- * Get outstanding balance (sum of unpaid invoices) for a doctor.
+ * ماندهٔ بدهیِ روی فاکتورهای یک طرف‌حساب (پزشک/کلینیک/لابراتوار).
+ *
+ * = مجموعِ (مبلغ فاکتور − پرداخت‌های تخصیص‌یافته به همان فاکتور)
+ *   → پرداختِ جزئی و بیش‌پرداخت (اعتبار) هر دو لحاظ می‌شوند.
+ *
+ * ⚠️ باگِ قبلی (رفع ۲۰۲۶-۱۱-۳۰): فقط مبلغِ **کلِ** فاکتورهای `status='unpaid'`
+ * جمع می‌شد و پرداختِ جزئی نادیده گرفته می‌شد. برای دکتر #۲ (زهرا حسینی) این تابع
+ * ۷۱٬۲۵۰٬۰۰۰ برمی‌گرداند در حالی‌که ۲۵٬۲۰۰٬۰۰۰ قبلاً پرداخت شده بود (مانده = ۴۰٬۰۵۰٬۰۰۰).
+ * همین عددِ اشتباه به‌عنوان «مانده بدهی از ماه قبل» در فاکتور بعدی درج می‌شد.
+ *
  * @param int $doctor_id
  * @return float
  */
 function getOutstandingBalance($doctor_id) {
     $stmt = db()->prepare('
-        SELECT COALESCE(SUM(total_amount), 0) 
-        FROM doctor_invoices 
-        WHERE doctor_id = ? AND payment_status = "unpaid"
+        SELECT COALESCE(SUM(i.total_amount - COALESCE(paid.applied, 0)), 0)
+          FROM doctor_invoices i
+          LEFT JOIN (SELECT invoice_id, SUM(amount_applied) AS applied
+                       FROM doctor_payment_invoices
+                      GROUP BY invoice_id) paid
+                 ON paid.invoice_id = i.id
+         WHERE i.doctor_id = ?
     ');
     $stmt->execute([$doctor_id]);
     return (float) $stmt->fetchColumn();
@@ -6089,10 +6936,11 @@ function ensureNotificationsImportance($pdo): void {
 /** Get uninvoiced cases for a lab within a date range, with billing direction */
 function getUninvoicedCasesForLab(int $labId, string $startDate, string $endDate): array {
     $stmt = db()->prepare('
-        SELECT c.*, p.title AS service_title, u.full_name AS doctor_name
+        SELECT c.*, p.title AS service_title, u.full_name AS doctor_name, cs.name AS status_name
         FROM cases c
         LEFT JOIN site_prices p ON c.service_id = p.id
         LEFT JOIN users u ON c.doctor_id = u.id
+        LEFT JOIN case_statuses cs ON cs.id = c.status_id
         WHERE c.lab_id = ?
           AND c.invoice_id IS NULL
           AND c.received_date BETWEEN ? AND ?
@@ -6179,6 +7027,22 @@ function deleteLabPriceOverride(int $id): void {
     $stmt->execute([$id]);
 }
 
+/**
+ * نرخ هر واحد برای فاکتور لابراتوار.
+ * برای کیسِ lab_in اگر فی ذخیره‌شده روی خود کیس (unit_price یا outsourced_rate) موجود باشد
+ * همان مبنا است (کاربر در فرم «فی برونسپاری با لابراتوار همکار» را تغییر داده)؛
+ * وگرنه از جدول نرخ‌های لابراتوار خوانده می‌شود.
+ */
+function labInvoiceCaseRate(array $case, int $labId): float {
+    if (($case['case_type'] ?? '') !== 'lab_out') {
+        $u = (float) ($case['unit_price'] ?? 0);
+        if ($u > 0) return $u;
+        $r = (float) ($case['outsourced_rate'] ?? 0);
+        if ($r > 0) return $r;
+    }
+    return (float) getLabApplicablePrice($labId, (int) $case['service_id']);
+}
+
 /** Create a monthly/weekly/daily invoice for a lab, grouped by doctor, with +/- amounts */
 function createMonthlyLabInvoice(int $labId, array $cases, float $balance, string $invoiceDate, ?int $bankAccountId = null, ?string $periodLabel = null): int {
     $now = date('Y-m-d H:i:s');
@@ -6189,7 +7053,7 @@ function createMonthlyLabInvoice(int $labId, array $cases, float $balance, strin
 
     $total = $balance;
     foreach ($cases as $c) {
-        $price = getLabApplicablePrice($labId, (int) $c['service_id']);
+        $price = labInvoiceCaseRate($c, $labId);
         $qty = (int) ($c['quantity'] ?? 1);
         $sign = ($c['case_type'] === 'lab_out') ? -1 : 1;
         $total += $price * $qty * $sign;
@@ -6232,7 +7096,7 @@ function createMonthlyLabInvoice(int $labId, array $cases, float $balance, strin
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     usort($cases, 'compareInvoiceCaseByDoctorThenDate');
     foreach ($cases as $c) {
-        $price = getLabApplicablePrice($labId, (int) $c['service_id']);
+        $price = labInvoiceCaseRate($c, $labId);
         $qty = (int) ($c['quantity'] ?? 1);
         $sign = ($c['case_type'] === 'lab_out') ? -1 : 1;
         $doctorName = $c['doctor_name'] ?? '';

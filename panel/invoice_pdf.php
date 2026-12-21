@@ -2,6 +2,8 @@
 // panel/invoice_pdf.php
 require_once __DIR__ . '/auth.php';
 require_login();
+// قفلِ نشست را آزاد کن (ساخت PDF ممکن است چند ثانیه طول بکشد)
+panel_close_session_early();
 
 use Mpdf\Mpdf;
 use Morilog\Jalali\Jalalian;

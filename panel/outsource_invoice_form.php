@@ -155,7 +155,7 @@ panel_layout_start('ویرایش فاکتور برون‌سپاری');
             <select name="add_case_ids[]" multiple size="8" style="width:100%; min-height:170px; padding:6px; border:1px solid #d1d5db; border-radius:6px;">
                 <?php foreach ($addableCases as $c): ?>
                     <option value="<?= (int) $c['id'] ?>">
-                        #<?= (int) $c['id'] ?> — <?= htmlspecialchars($c['patient_name'] ?? '—') ?> — <?= htmlspecialchars($c['service_title'] ?? '—') ?> — پزشک: <?= htmlspecialchars($c['doctor_name'] ?? '—') ?> — تعداد <?= toPersianDigits((int) ($c['quantity'] ?? 1)) ?> — فی <?= formatAmountToman((float) ($c['unit_rate'] ?? 0)) ?> تومان — <?= htmlspecialchars(toJalaliDateFormatted($c['received_date'] ?? '')) ?>
+                        #<?= (int) $c['id'] ?> — <?= htmlspecialchars($c['patient_name'] ?? '—') ?> — <?= htmlspecialchars($c['service_title'] ?? '—') ?> — وضعیت: <?= htmlspecialchars($c['status_name'] ?? '—') ?> — پزشک: <?= htmlspecialchars($c['doctor_name'] ?? '—') ?> — تعداد <?= toPersianDigits((int) ($c['quantity'] ?? 1)) ?> — فی <?= formatAmountToman((float) ($c['unit_rate'] ?? 0)) ?> تومان — <?= htmlspecialchars(toJalaliDateFormatted($c['received_date'] ?? '')) ?>
                     </option>
                 <?php endforeach; ?>
             </select>

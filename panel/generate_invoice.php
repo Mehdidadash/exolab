@@ -141,6 +141,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                         <th># کیس</th>
                                         <th>بیمار</th>
                                         <th>خدمت</th>
+                                        <th>وضعیت</th>
                                         <th>قیمت</th>
                                     </tr>
                                 </thead>
@@ -153,6 +154,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                             <td><?= $case['id'] ?></td>
                                             <td><?= htmlspecialchars($case['patient_name']) ?></td>
                                             <td><?= htmlspecialchars($case['service_title'] ?? '') ?></td>
+                                            <td><?= htmlspecialchars($case['status_name'] ?? '—') ?></td>
                                             <td><?= formatAmountToman($case['total_price']) ?></td>
                                         </tr>
                                     <?php endforeach; ?>
@@ -172,13 +174,13 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                     <?php if ($balance > 0): ?>
                                         <tr>
                                             <td></td>
-                                            <td colspan="3">مانده بدهی از قبل</td>
+                                            <td colspan="4">مانده بدهی از قبل</td>
                                             <td><?= formatAmountToman($balance) ?></td>
                                         </tr>
                                     <?php endif; ?>
                                     <tr class="total-row">
                                         <td></td>
-                                        <td colspan="3">جمع کل</td>
+                                        <td colspan="4">جمع کل</td>
                                         <td id="preview-total"><?= formatAmountToman($total) ?></td>
                                     </tr>
                                 </tbody>

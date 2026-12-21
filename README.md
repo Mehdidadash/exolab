@@ -91,7 +91,7 @@ public_html/
 | **ویژگی‌های خدمت** | `design_required` (خدمات بدون طراحی مثل پست NPG/پرینت کست/الاینر) و `requires_scan_body` (اباتمنت/فیکسچر ایمپلنت) — قابل تنظیم از `prices.php` و `price_form.php` |
 | **طراح** | انتساب طراح به کیس با نوتیفیکیشن خودکار؛ «طراح پیش‌فرض» (`is_default_designer`) با انتساب خودکار هنگام ثبت کیس |
 | **مدیریت کیس‌ها** | ثبت/ویرایش/حذف، فیلتر، سرچ، آپلود فایل (STL/PLY/stp/obj/3mf + تصاویر + zip/rar)، نوع فایل (`file_type`)، آپلود پوشه‌ای با حفظ ساختار، فایل‌های مشترک بین کیس‌ها |
-| **فرمت‌های مجاز آپلود** | مدل سه‌بعدی (stl/ply/stp/step/obj/3mf)، تصویر (jpg/jpeg/png/gif/webp/bmp)، بایگانی (zip/rar)، pdf — و **خروجی دستگاه‌های اسکن**: `matrix4`، `dentalProject`، `iftScan`، `constructionInfo`، `dcm`، `dicom` + متنی (txt/xml/html/htm). فهرست مجاز در سه نقطه هم‌زمان تعریف شده و باید همگام بماند: اعتبارسنجی سمت سرور (`upload_case_files.php`، `upload_user_file.php`)، لیست JS و `accept` فرم‌ها (`cases.php`، `view_case.php`، `uploads.php`) |
+| **فرمت‌های مجاز آپلود** | مدل سه‌بعدی (stl/ply/xyz/stp/step/obj/mtl/3mf)، تصویر (jpg/jpeg/png/gif/webp/bmp)، بایگانی (zip/rar)، pdf — و **خروجی دستگاه‌های اسکن**: `matrix4`، `dentalProject`، `iftScan`، `constructionInfo`، `dcm`، `dicom` + متنی (txt/xml/json/html/htm). فهرست مجاز در سه نقطه هم‌زمان تعریف شده و باید همگام بماند: اعتبارسنجی سمت سرور (`upload_case_files.php`، `upload_user_file.php`)، لیست JS و `accept` فرم‌ها (`cases.php`، `view_case.php`، `uploads.php`) |
 | **فیلترهای لیست کیس‌ها** | «فاکتورنشده‌ها» (در هیچ فاکتوری نیامده)، «برچسب‌نشده‌ها» (`label_printed_at` خالی)، «نمایش/مخفی تحویل‌شده‌ها» — همه سمت سرور و با حفظ وضعیت در آدرس؛ افزون بر بازهٔ تاریخ شمسی، کلینیک و SearchPanes |
 | **نوع اتصال پروتز** | `connection_type` روی کیس: پیچ‌شونده / سیمانی‌شونده / پیچ‌شونده + سیمانی‌شونده؛ همراه فیلد «نوع اسکن‌بادی» تنها برای خدماتی که `requires_scan_body` دارند |
 | **ذخیره + ایجاد زیرمجموعه** | دکمهٔ «ذخیره و ایجاد کیس زیرمجموعه» با پیش‌مقدار کلینیک/وضعیت از والد و پیشنهاد هوشمند نوع خدمت |
@@ -304,6 +304,12 @@ public_html/
 - دانلودها از طریق `download_case_file.php` / `download_case_files.php` /
   `download_design_files.php` / `download_user_upload.php` / `download_upload_folder.php`
   (ZIP پوشه‌ای) انجام می‌شود.
+
+> ⚠️ **نامِ فایل‌های خام در دانلود هرگز تغییر نمی‌کند** (۲۰۲۶-۱۱-۲۹): نرم‌افزارهایی مثل
+> exocad بافت/رنگِ مدل (PLY/OBJ/…) را از روی نامِ نسبیِ فایل‌های همراه پیدا می‌کنند؛ پس
+> فقط **نامِ پوشه (ریشهٔ ZIP) و نامِ ZIP** طبق قاعده تغییر می‌کند
+> (`caseDownloadBaseName()`)، و فایل‌های داخل پوشه با **نام اصلی** می‌مانند
+> (`caseFileDownloadName()` پیشوندهای خودکارِ قدیمی را در زمان دانلود حذف می‌کند).
 
 نکته‌ی دیپلوی: پوشه‌ی `uploads` داده‌ی زنده است و نباید هنگام آپلود کد به‌روزرسانی
 روی هاست بازنویسی شود — آن را از بسته‌ی دیپلوی حذف کنید و فقط فایل `.htaccess` آن را

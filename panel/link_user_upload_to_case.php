@@ -91,6 +91,13 @@ if (!$up || (!$isAdmin && !$isUploader)) {
     echo json_encode(['success' => false, 'message' => 'شما اجازهٔ اتصال فایل به کیس را ندارید.']);
     exit;
 }
+// حریم خصوصیِ طراحان: فایلِ کتابخانه‌ای که «طراحِ دیگری» آپلود کرده قابلِ اتصال نیست
+if (!canSeeDesignerFile('user_upload', (int) $up['id'], (int) ($up['user_id'] ?? 0), $user)) {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['success' => false, 'message' => 'این فایل متعلق به طراح دیگری است.']);
+    exit;
+}
 
 linkUserUploadToCase($uploadId, $caseId);
 header('Content-Type: application/json; charset=utf-8');

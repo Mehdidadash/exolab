@@ -65,7 +65,7 @@ if (!function_exists('renderInvoiceItemsEditor')) {
         $tableAttrs = '';
         if ($useDataTable) {
             // ستون‌هایی که مرتب‌سازی‌شان بی‌معنی است: چک‌باکس‌ها و ستون‌های متنی
-            $noSort = $isAdd ? '0,3,4' : '0,1,2,3';
+            $noSort = $isAdd ? '0,2,4,5' : '0,1,2,3';
             $tableAttrs = ' data-dt-nosort="' . $noSort . '"';
         } else {
             // بدون صفحه‌بندی/جستجو/مرتب‌سازی (فرم با ورودی نباید صفحه‌بندی شود)
@@ -86,6 +86,9 @@ if (!function_exists('renderInvoiceItemsEditor')) {
                 <th class="col-date">تاریخ</th>
                 <th class="col-patient">بیمار</th>
                 <th class="col-doctor">پزشک</th>
+                <?php if ($isAdd): ?>
+                <th class="col-status">وضعیت</th>
+                <?php endif; ?>
                 <th class="col-service">خدمت</th>
                 <th class="col-qty">تعداد</th>
                 <th class="col-rate">نرخ (تومان)</th>
@@ -137,6 +140,9 @@ if (!function_exists('renderInvoiceItemsEditor')) {
                 </td>
                 <td class="col-patient"><?= htmlspecialchars((string) ($r['patient_name'] ?? '—')) ?></td>
                 <td class="col-doctor"><?= htmlspecialchars((string) ($r['doctor_name'] ?? '—')) ?></td>
+                <?php if ($isAdd): ?>
+                <td class="col-status"><?= htmlspecialchars((string) ($r['status_name'] ?? '—')) ?></td>
+                <?php endif; ?>
                 <td class="col-service"><?= htmlspecialchars((string) ($svcTitle ?? '—')) ?></td>
                 <?php if ($isAdd): ?>
                 <td class="col-qty"><?= $qty ?></td>

@@ -49,6 +49,9 @@ $designRequiredProvided   = array_key_exists('design_required', $_POST);
 $designRequired           = $designRequiredProvided ? (((string) $_POST['design_required'] === '1') ? 1 : 0) : null;
 $requiresScanBodyProvided = array_key_exists('requires_scan_body', $_POST);
 $requiresScanBody         = $requiresScanBodyProvided ? (((string) $_POST['requires_scan_body'] === '1') ? 1 : 0) : null;
+// نیازمند انتخاب «نحوهٔ اتصال» (نوع اتصال پروتز)
+$requiresConnectionProvided = array_key_exists('requires_connection_type', $_POST);
+$requiresConnection         = $requiresConnectionProvided ? (((string) $_POST['requires_connection_type'] === '1') ? 1 : 0) : null;
 // نیازمند انتخاب «نوع فیکسچر» (کاستوم اباتمنت کره‌ای/اروپایی)
 $requiresFixtureProvided  = array_key_exists('requires_fixture_type', $_POST);
 $requiresFixture          = $requiresFixtureProvided ? (((string) $_POST['requires_fixture_type'] === '1') ? 1 : 0) : null;
@@ -99,16 +102,17 @@ if (!empty($_POST['id'])) {
     if ($qtyManualProvided)  { $setParts[] = 'qty_manual = ?';       $params[] = $qtyManual; }
     if ($baseUnitsProvided)  { $setParts[] = 'base_units = ?';       $params[] = $baseUnits; }
     if ($extraProvided)      { $setParts[] = 'extra_unit_price = ?'; $params[] = $extraUnitPrice; }
-    if ($designRequiredProvided)   { $setParts[] = 'design_required = ?';    $params[] = $designRequired; }
-    if ($requiresScanBodyProvided) { $setParts[] = 'requires_scan_body = ?'; $params[] = $requiresScanBody; }
-    if ($requiresFixtureProvided)  { $setParts[] = 'requires_fixture_type = ?'; $params[] = $requiresFixture; }
+    if ($designRequiredProvided)     { $setParts[] = 'design_required = ?';          $params[] = $designRequired; }
+    if ($requiresScanBodyProvided)   { $setParts[] = 'requires_scan_body = ?';       $params[] = $requiresScanBody; }
+    if ($requiresConnectionProvided) { $setParts[] = 'requires_connection_type = ?'; $params[] = $requiresConnection; }
+    if ($requiresFixtureProvided)    { $setParts[] = 'requires_fixture_type = ?';    $params[] = $requiresFixture; }
     if ($defaultDesignFeeProvided) { $setParts[] = 'default_design_fee = ?'; $params[] = $defaultDesignFee; }
     if ($defaultDesignerProvided)  { $setParts[] = 'default_designer_id = ?'; $params[] = $defaultDesignerId; }
     $params[] = (int) $_POST['id'];
     $stmt = db()->prepare('UPDATE site_prices SET ' . implode(', ', $setParts) . ' WHERE id = ?');
     $stmt->execute($params);
 } else {
-    $stmt = db()->prepare('INSERT INTO site_prices (title, short_name, description, price, category, active, display_order, hide_on_site, qty_manual, base_units, extra_unit_price, design_required, requires_scan_body, requires_fixture_type, default_design_fee, default_designer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt = db()->prepare('INSERT INTO site_prices (title, short_name, description, price, category, active, display_order, hide_on_site, qty_manual, base_units, extra_unit_price, design_required, requires_scan_body, requires_connection_type, requires_fixture_type, default_design_fee, default_designer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     $stmt->execute([
         $title, ($shortName === '' ? null : $shortName), $description, $price, $category, $active, $display_order, $hideOnSite,
         ($qtyManualProvided ? $qtyManual : 0),
@@ -116,6 +120,7 @@ if (!empty($_POST['id'])) {
         ($extraProvided ? $extraUnitPrice : null),
         ($designRequiredProvided ? $designRequired : 1),
         ($requiresScanBodyProvided ? $requiresScanBody : 0),
+        ($requiresConnectionProvided ? $requiresConnection : 0),
         ($requiresFixtureProvided ? $requiresFixture : 0),
         ($defaultDesignFeeProvided ? $defaultDesignFee : null),
         ($defaultDesignerProvided ? $defaultDesignerId : null),

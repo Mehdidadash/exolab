@@ -24,7 +24,9 @@ if (has_permission('view_all_cases') || has_permission('edit_cases')) {
 } elseif ($user['role'] === 'doctor') {
     $canAccess = ((int) $file['case_doctor_id'] === (int) $user['id']) || canAccessDoctor($user['id']);
 } elseif ($user['role'] === 'designer') {
-    $canAccess = designerCanAccessUser($user['id'], (int) $file['case_doctor_id']) && (int) $file['case_designer_id'] === (int) $user['id'];
+    // طراح فقط کیس‌های خودش؛ «مدیر طراح» کیس‌های طراحانِ زیرمجموعه‌اش را هم می‌بیند.
+    $canAccess = designerCanAccessUser((int) $file['case_doctor_id'])
+        && in_array((int) $file['case_designer_id'], designerScopeIds($user), true);
 } elseif (in_array($user['role'] ?? '', ['lab', 'outsource_lab', 'customer_lab', 'partner_lab'], true)) {
     $canAccess = ((int) $file['case_lab_id'] === (int) $user['id']);
 } elseif (has_permission('view_clinic_cases')) {

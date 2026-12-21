@@ -174,9 +174,14 @@ $GLOBALS['PUBLIC_PAGES'] = [
         'label' => 'الاینر شفاف', 'sub' => 'همکاری با دندانپزشکان عمومی بدون نیاز به تخصص ارتودنسی',
         'in_menu' => true,
     ],
+    'services' => [
+        'key' => 'services', 'url' => 'pages/services.php',
+        'label' => 'خدمات قابل ارائه', 'sub' => 'فهرست کامل خدمات لابراتوار (بدون قیمت)',
+        'in_menu' => true,
+    ],
     'prices' => [
-        'key' => 'prices', 'url' => 'index.php#prices',
-        'label' => 'لیست قیمت خدمات', 'sub' => 'قیمت‌های به‌روز از پنل مدیریت',
+        'key' => 'prices', 'url' => 'pages/prices.php',
+        'label' => 'لیست قیمت خدمات', 'sub' => 'فقط برای کاربران واردشده به پنل',
         'in_menu' => false,
     ],
     'contact' => [
@@ -275,7 +280,7 @@ if (!function_exists('public_header')) {
 
         $links = [
             ['url' => 'index.php#scanner-guide',      'label' => 'اسکنر',        'key' => 'scanner-guide'],
-            ['url' => 'index.php#prices',             'label' => 'لیست قیمت',    'key' => 'prices'],
+            ['url' => 'pages/services.php',           'label' => 'خدمات',        'key' => 'services'],
             ['url' => 'index.php#works',              'label' => 'نمونه کار',    'key' => 'works'],
             ['url' => 'pages/photography-guide.php',  'label' => 'راهنمای عکاسی','key' => 'photography-guide'],
             ['url' => 'pages/aligner.php',            'label' => 'الاینر شفاف',  'key' => 'aligner'],

@@ -3,6 +3,8 @@
 // PDF for an outsourcing invoice (what we pay a lab for outsourced cases).
 require_once __DIR__ . '/auth.php';
 require_login();
+// قفلِ نشست را آزاد کن (ساخت PDF ممکن است چند ثانیه طول بکشد)
+panel_close_session_early();
 
 use Mpdf\Mpdf;
 

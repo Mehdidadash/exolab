@@ -15,42 +15,6 @@ $PAGE = [
 ];
 require __DIR__ . '/../includes/public_bootstrap.php';
 
-// ─── قیمت‌های الاینر شفاف از دیتابیس ───
-// شناسه‌های خدمات الاینر در کاتالوگ مشترک (site_prices):
-//   ۱۶ = «طرح درمان الاینر شفاف»  |  ۱۷ = «الاینر شفاف» (هر عدد)
-const ALIGNER_PLAN_PRICE_ID  = 16;
-const ALIGNER_STAGE_PRICE_ID = 17;
-
-if (!function_exists('alignerServicePrice')) {
-    /** قیمت یک خدمت با احتساب قیمت اختصاصی شعبه در صورت وجود. */
-    function alignerServicePrice(int $serviceId, float $fallback): float
-    {
-        $service = getPrice($serviceId);
-        if (!$service) {
-            return $fallback;
-        }
-        $custom = getBranchServiceCustomPrice($serviceId);
-        return $custom !== null ? (float) $custom : (float) $service['price'];
-    }
-}
-
-if (!function_exists('alignerServiceTitle')) {
-    /** عنوان خدمت از دیتابیس (برای هم‌نام‌بودن سایت و پنل)، با مقدار پیش‌فرض. */
-    function alignerServiceTitle(int $serviceId, string $fallback): string
-    {
-        $title = trim((string) (getPrice($serviceId)['title'] ?? ''));
-        return $title !== '' ? $title : $fallback;
-    }
-}
-
-$alignerPlanPrice  = alignerServicePrice(ALIGNER_PLAN_PRICE_ID, 6000000);
-$alignerStagePrice = alignerServicePrice(ALIGNER_STAGE_PRICE_ID, 1200000);
-$alignerPlanTitle  = alignerServiceTitle(ALIGNER_PLAN_PRICE_ID, 'طرح درمان الاینر شفاف');
-$alignerStageTitle = alignerServiceTitle(ALIGNER_STAGE_PRICE_ID, 'الاینر شفاف');
-
-$alignerPlanDesc  = 'بررسی عکس‌ها و مدل دیجیتال، طراحی مراحل حرکت دندان‌ها و تایید نهایی طرح درمان توسط دندانپزشک باسابقه ارتودنسی.';
-$alignerStageDesc = 'ساخت و ارسال هر عدد الاینر، پس از تایید طرح درمان و انجام اسکن داخل دهانی.';
-
 // ─── پرسش‌های متداول ───
 $alignerFaqs = [
     [
@@ -67,7 +31,7 @@ $alignerFaqs = [
     ],
     [
         'q' => 'هزینه طرح درمان و هر مرحله الاینر چگونه محاسبه می‌شود؟',
-        'a' => 'هزینه طرح درمان یک‌بار برای هر بیمار محاسبه می‌شود و هزینه هر عدد الاینر جداگانه است. قیمت‌های به‌روز در بخش «هزینه‌های همکاری» همین صفحه و همچنین در لیست قیمت سایت قابل مشاهده است.',
+        'a' => 'هزینه طرح درمان یک‌بار برای هر بیمار محاسبه می‌شود و هزینه هر عدد الاینر جداگانه است. قیمت‌های به‌روز در سایت عمومی نمایش داده نمی‌شوند؛ پس از ورود به پنل کاربری می‌توانید آن‌ها را در صفحهٔ «لیست قیمت» ببینید.',
     ],
     [
         'q' => 'چه بیمارانی برای درمان با الاینر شفاف مناسب‌تر هستند؟',
@@ -92,22 +56,6 @@ $PAGE['schema'] = [
             ],
             'areaServed' => ['اسلامشهر', 'قزوین', 'تهران'],
             'description' => $PAGE['description'],
-            'offers' => [
-                [
-                    '@type' => 'Offer',
-                    'name' => $alignerPlanTitle,
-                    'description' => $alignerPlanDesc,
-                    'priceCurrency' => 'IRR',
-                    'price' => (int) $alignerPlanPrice,
-                ],
-                [
-                    '@type' => 'Offer',
-                    'name' => $alignerStageTitle,
-                    'description' => $alignerStageDesc,
-                    'priceCurrency' => 'IRR',
-                    'price' => (int) $alignerStagePrice,
-                ],
-            ],
         ],
         [
             '@type' => 'FAQPage',
@@ -351,24 +299,15 @@ $PAGE['schema'] = [
             </div>
             <p class="aligner-hint">در موارد نامشخص، همین حالا عکس بیمار را برای ما ارسال کنید؛ بررسی نهایی توسط دندانپزشک باسابقه EXOLAB انجام و نتیجه به شما اعلام می‌شود.</p>
 
-            <div class="aligner-pricing">
-                <h3 style="text-align:center;">هزینه‌های همکاری</h3>
-                <div class="price-grid">
-                    <article class="price-card">
-                        <h3><?= htmlspecialchars($alignerPlanTitle) ?></h3>
-                        <p><?= htmlspecialchars($alignerPlanDesc) ?></p>
-                        <span class="price"><?= formatAmountToman($alignerPlanPrice) ?></span>
-                    </article>
-                    <article class="price-card">
-                        <h3><?= htmlspecialchars($alignerStageTitle) ?></h3>
-                        <p><?= htmlspecialchars($alignerStageDesc) ?></p>
-                        <span class="price"><?= formatAmountToman($alignerStagePrice) ?></span>
-                    </article>
-                </div>
-                <p class="aligner-note">
-                    این مبالغ مستقیماً از لیست قیمت رسمی EXOLAB خوانده می‌شوند و در صورت به‌روزرسانی قیمت‌ها در پنل مدیریت، همین صفحه نیز به‌طور خودکار به‌روز می‌شود.
+            <div class="aligner-pricing" style="text-align:center;">
+                <h3>هزینه‌های همکاری</h3>
+                <p class="aligner-note" style="margin-left:auto; margin-right:auto;">
+                    هزینهٔ طرح درمان الاینر شفاف و هر عدد الاینر بر اساس لیست قیمت رسمی EXOLAB محاسبه می‌شود.
+                    قیمت‌ها در سایت عمومی نمایش داده نمی‌شوند؛ برای مشاهدهٔ قیمت‌های به‌روز، پس از ورود به پنل کاربری
+                    به صفحهٔ «لیست قیمت» مراجعه کنید.
                     تعیین تعرفه نهایی برای بیمار بر عهده مطب شماست.
                 </p>
+                <a class="btn" href="<?= public_url('pages/prices.php') ?>">مشاهدهٔ لیست قیمت (ورود به پنل)</a>
             </div>
 
             <h3 style="text-align:center; margin-top:48px;">پرسش‌های متداول درباره الاینر شفاف</h3>
@@ -384,7 +323,8 @@ $PAGE['schema'] = [
             <div class="aligner-links guide-links">
                 <a href="<?= public_url('pages/photography-guide.php') ?>">راهنمای عکاسی بالینی<span>عکس‌های لازم برای کیس‌های قدام فک بالا و فول ماوث</span></a>
                 <a href="<?= public_url('index.php#scanner-guide') ?>">راهنمای آماده‌سازی بیمار برای اسکن<span>چک‌لیست پیش از حضور اپراتور اسکن</span></a>
-                <a href="<?= public_url('index.php#prices') ?>">لیست قیمت کامل خدمات<span>قیمت‌های به‌روز از پنل مدیریت</span></a>
+                <a href="<?= public_url('pages/prices.php') ?>">لیست قیمت کامل خدمات<span>ویژه کاربران واردشده به پنل</span></a>
+                <a href="<?= public_url('pages/services.php') ?>">فهرست خدمات قابل ارائه<span>معرفی کامل خدمات بدون قیمت</span></a>
                 <a href="<?= public_url('index.php#works') ?>">نمونه کارها<span>نمونه‌ای از درمان‌های انجام‌شده</span></a>
             </div>
 

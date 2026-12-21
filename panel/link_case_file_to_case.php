@@ -73,6 +73,11 @@ foreach ($fileIds as $fid) {
         $errors[] = 'به کیسِ مبدأی «' . $file['original_name'] . '» دسترسی ندارید.';
         continue;
     }
+    // حریم خصوصیِ طراحان: فایلی که «طراحِ دیگری» آپلود کرده قابلِ اتصال نیست
+    if (!canSeeDesignerFile('case_file', (int) $file['id'], (int) ($file['uploader_id'] ?? 0), $user)) {
+        $errors[] = 'فایل «' . $file['original_name'] . '» متعلق به طراح دیگری است.';
+        continue;
+    }
     linkCaseFileToCase($fid, $targetCaseId, (int) $user['id']);
     $linked++;
     log_case_activity($targetCaseId, 'file_link', 'اتصال فایل از کیس #' . (int) $file['case_id'] . ' (' . $file['original_name'] . ')');

@@ -48,6 +48,11 @@ if ($id) {
         $fstmt = db()->prepare('SELECT cf.*, u.full_name AS uploader_name, u.role AS uploader_role, u.id AS uploader_uid FROM case_files cf LEFT JOIN users u ON u.id = cf.uploader_id WHERE cf.case_id = ? ORDER BY cf.id ASC');
         $fstmt->execute([$id]);
         $files = $fstmt->fetchAll();
+        // حریم خصوصیِ طراحان: فایل‌هایی که «طراحِ دیگری» آپلود کرده به این کاربر نشان داده نمی‌شوند
+        // (مگر هم‌تیمی/مدیر باشد یا مدیر شعبه/ادمین برای همان فایل دسترسی داده باشد).
+        $files = array_values(array_filter($files, static function ($f) use ($user) {
+            return canSeeDesignerFile('case_file', (int) ($f['id'] ?? 0), (int) ($f['uploader_id'] ?? 0), $user);
+        }));
 
         // Get sub-cases (children)
         $subStmt = db()->prepare(
@@ -80,18 +85,22 @@ if ($id) {
 }
 
 $statuses = getAllCaseStatuses();
-$designers = getAllDesigners();
+// طراحانِ قابل انتخاب برای «محول کردن طراحی»: مدیران/کارمندان → همه؛
+// مدیر طراح/طراح → فقط خودش و زیرمجموعه‌اش.
+$designers = getAssignableDesigners($user);
 // طراح پیش‌فرض (برای کیس‌هایی که خدمتشان طراحی لازم دارد)
 $defaultDesignerForForm = getDefaultDesigner();
 $defaultDesignerId = $defaultDesignerForForm ? (int) $defaultDesignerForForm['id'] : 0;
 // طراحِ همین کیس ممکن است غیرفعال یا از شعبه‌ای دیگر باشد و در لیستِ فرم نباشد؛
 // در آن صورت گزینه‌اش را اضافه می‌کنیم تا هنگام ویرایش، طراحِ کیس از دست نرود.
+// (فقط اگر بیننده اجازهٔ دیدنِ نامِ او را داشته باشد — مدیر طراح نباید نامِ طراحِ
+//  خارج از تیمش را ببیند.)
 $caseDesignerId = (int) ($case['designer_id'] ?? 0);
 $caseDesignerInList = false;
 foreach ($designers as $d) {
     if ((int) $d['id'] === $caseDesignerId) { $caseDesignerInList = true; break; }
 }
-if ($caseDesignerId && !$caseDesignerInList) {
+if ($caseDesignerId && !$caseDesignerInList && canSeeDesignerNameOf($caseDesignerId, $user)) {
     $ddStmt = db()->prepare('SELECT id, full_name, is_default_designer FROM users WHERE id = ? LIMIT 1');
     $ddStmt->execute([$caseDesignerId]);
     $ddRow = $ddStmt->fetch();
@@ -374,7 +383,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             $infoItems[] = ['label' => $labInfoLabel, 'value' => htmlspecialchars($case['lab_name'] ?? '—')];
         }
         if (canSeeDesignerInfo()) {
-            $infoItems[] = ['label' => 'طراح', 'value' => htmlspecialchars($case['designer_name'] ?? '—')];
+            $infoItems[] = ['label' => 'طراح', 'value' => htmlspecialchars(designerNameForDisplay((int) ($case['designer_id'] ?? 0), (string) ($case['designer_name'] ?? ''), $user))];
         } else {
             // کاربران بیرونی: نام طراحِ واقعی محرمانه است → فقط برچسبِ «طراح پیش‌فرض»
             // (هیچ نامی از طراح — چه طراحِ این کیس، چه طراحِ پیش‌فرض — فاش نمی‌شود.)
@@ -577,6 +586,14 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         $canEditAligner = is_admin() || has_permission('edit_cases') || has_permission('update_case_status') || is_designer_user($user);
         $alRemUp = $alignerMaxUpper > 0 ? max(0, $alignerMaxUpper - $alignerTotals['upper']) : null;
         $alRemLo = $alignerMaxLower > 0 ? max(0, $alignerMaxLower - $alignerTotals['lower']) : null;
+        // ویرایشِ یک تحویلِ موجود (تاریخ/تعداد/از مرحله)
+        $alEditId = !empty($_GET['edit_delivery']) ? (int) $_GET['edit_delivery'] : 0;
+        $alEdit = null;
+        if ($alEditId > 0) {
+            foreach ($alignerDeliveries as $alRow) {
+                if ((int) $alRow['id'] === $alEditId) { $alEdit = $alRow; break; }
+            }
+        }
         ?>
         <div class="form-card" id="aligner" style="margin-top:18px; border:1px solid #ddd6fe; background:#faf5ff;">
             <h3 style="margin:0 0 8px; color:#5b21b6;">🦷 مراحل الاینر شفاف</h3>
@@ -620,6 +637,79 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                 </div>
             </div>
 
+            <?php if ($canEditAligner && $alEdit): ?>
+            <?php
+            $alEditUpQty = (int) ($alEdit['upper_qty'] ?? 0);
+            $alEditLoQty = (int) ($alEdit['lower_qty'] ?? 0);
+            $alShowUp = $alignerJawUpper || $alEditUpQty > 0;
+            $alShowLo = $alignerJawLower || $alEditLoQty > 0;
+            ?>
+            <form method="post" action="save_aligner_delivery.php" style="background:#fff; border:1px solid #f59e0b; border-radius:10px; padding:12px; margin-bottom:14px;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                <input type="hidden" name="action" value="update">
+                <input type="hidden" name="id" value="<?= (int) $alEdit['id'] ?>">
+                <h4 style="margin:0 0 8px; color:#b45309;">✏️ ویرایش تحویلِ <?= htmlspecialchars(toJalaliDateFormatted((string) $alEdit['delivered_date'])) ?></h4>
+                <?php if (!empty($alEdit['invoice_id'])): ?>
+                    <p style="margin:0 0 10px; font-size:.82rem; color:#92400e; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:6px 10px; line-height:1.8;">
+                        این تحویل در فاکتور <b>#<?= (int) $alEdit['invoice_id'] ?></b> آمده است؛ با ذخیره، ردیفِ همان فاکتور و جمعِ آن هم به‌روزرسانی می‌شود.
+                    </p>
+                <?php endif; ?>
+                <div class="form-group" style="margin-bottom:8px; max-width:240px;">
+                    <label for="al-date-edit">تاریخ تحویل</label>
+                    <input type="text" id="al-date-edit" name="delivered_date" value="<?= htmlspecialchars(toJalaliDateFormatted((string) $alEdit['delivered_date'])) ?>" placeholder="۱۴۰۵/۰۹/۰۱" required style="cursor:pointer;">
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px;">
+                    <?php if ($alShowUp): ?>
+                    <div class="form-group" style="margin:0;">
+                        <label>فک بالا — از مرحله</label>
+                        <input type="number" name="upper_from" min="1" value="<?= $alEditUpQty > 0 ? (int) $alEdit['upper_from'] : '' ?>">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label>فک بالا — تعداد مرحله</label>
+                        <input type="number" name="upper_qty" min="0" value="<?= $alEditUpQty ?>">
+                    </div>
+                    <?php endif; ?>
+                    <?php if ($alShowLo): ?>
+                    <div class="form-group" style="margin:0;">
+                        <label>فک پایین — از مرحله</label>
+                        <input type="number" name="lower_from" min="1" value="<?= $alEditLoQty > 0 ? (int) $alEdit['lower_from'] : '' ?>">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label>فک پایین — تعداد مرحله</label>
+                        <input type="number" name="lower_qty" min="0" value="<?= $alEditLoQty ?>">
+                    </div>
+                    <?php endif; ?>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; margin-top:8px;">
+                    <div class="form-group" style="margin:0;">
+                        <label>فی هر مرحله (تومان)</label>
+                        <input type="number" name="unit_price" min="0" value="<?= (int) ($alEdit['unit_price'] ?? 0) ?>">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label>توضیح (اختیاری)</label>
+                        <input type="text" name="note" maxlength="200" value="<?= htmlspecialchars((string) ($alEdit['note'] ?? '')) ?>">
+                    </div>
+                </div>
+                <div style="display:flex; gap:8px; margin-top:10px; align-items:center;">
+                    <button class="btn" style="background:#f59e0b; color:#fff;">ذخیرهٔ تغییرات</button>
+                    <a class="btn" href="view_case.php?id=<?= (int) $case['id'] ?>#aligner" style="background:#E5E7EB; color:#0F172A;">انصراف</a>
+                    <button type="submit" form="al-del-edit" class="btn" style="background:#fee2e2; color:#991b1b;">🗑 حذف این تحویل</button>
+                </div>
+            </form>
+            <?php // فرمِ حذف باید بیرون از فرمِ ویرایش باشد (تودرتویی فرم مجاز نیست) ?>
+            <form id="al-del-edit" method="post" action="delete_aligner_delivery.php"
+                  onsubmit="return confirm('<?= !empty($alEdit['invoice_item_id'])
+                        ? 'این تحویل از فاکتور #' . (int) $alEdit['invoice_id'] . ' هم حذف می‌شود. مطمئنید؟'
+                        : (!empty($alEdit['invoice_id'])
+                            ? 'این تحویل به فاکتور #' . (int) $alEdit['invoice_id'] . ' وصل است. حذف شود؟'
+                            : 'این تحویل حذف شود؟') ?>');"
+                  style="margin:0; display:none;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="id" value="<?= (int) $alEdit['id'] ?>">
+            </form>
+            <?php endif; ?>
+
             <?php if (!empty($alignerDeliveries)): ?>
             <div style="overflow-x:auto; margin-bottom:14px;">
                 <table style="width:100%; border-collapse:collapse; font-size:.88rem; background:#fff;">
@@ -658,16 +748,20 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                             </td>
                             <td style="padding:6px 8px; border:1px solid #e9e5f5; font-size:.82rem; color:#525252;"><?= htmlspecialchars((string) ($d['note'] ?? '')) ?></td>
                             <?php if ($canEditAligner): ?>
-                            <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center;">
-                                <?php if (empty($d['invoice_id'])): ?>
-                                <form method="post" action="delete_aligner_delivery.php" onsubmit="return confirm('این تحویل حذف شود؟');" style="margin:0;">
+                            <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center; white-space:nowrap;">
+                                <a class="btn" href="view_case.php?id=<?= (int) $case['id'] ?>&edit_delivery=<?= (int) $d['id'] ?>#aligner"
+                                   style="background:#fef3c7; color:#92400e; padding:2px 8px; font-size:.78rem;">✏️ ویرایش</a>
+                                <form method="post" action="delete_aligner_delivery.php"
+                                      onsubmit="return confirm('<?= !empty($d['invoice_item_id'])
+                                            ? 'این تحویل از فاکتور #' . (int) $d['invoice_id'] . ' هم حذف می‌شود. مطمئنید؟'
+                                            : (!empty($d['invoice_id'])
+                                                ? 'این تحویل به فاکتور #' . (int) $d['invoice_id'] . ' وصل است. حذف شود؟'
+                                                : 'این تحویل حذف شود؟') ?>');"
+                                      style="display:inline-block; margin:0;">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="id" value="<?= (int) $d['id'] ?>">
-                                    <button class="btn" style="background:#fee2e2; color:#991b1b; padding:2px 8px; font-size:.78rem;">حذف</button>
+                                    <button class="btn" style="background:#fee2e2; color:#991b1b; padding:2px 8px; font-size:.78rem;">🗑 حذف</button>
                                 </form>
-                                <?php else: ?>
-                                <span style="color:#94a3b8;">—</span>
-                                <?php endif; ?>
                             </td>
                             <?php endif; ?>
                         </tr>
@@ -751,16 +845,18 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             <?php endif; ?>
         </div>
         <script>
-        // تقویم شمسی برای فیلد «تاریخ تحویل» کارت الاینر
+        // تقویم شمسی برای فیلدهای «تاریخ تحویل» کارت الاینر (ثبت و ویرایش)
         document.addEventListener('DOMContentLoaded', function(){
             if (typeof jQuery === 'undefined' || !jQuery.fn || !jQuery.fn.persianDatepicker) return;
-            var el = document.getElementById('al-date');
-            if (!el) return;
-            try {
-                jQuery(el).persianDatepicker({
-                    format: 'YYYY/MM/DD', initialValue: false, persianDigit: true, autoClose: true
-                });
-            } catch(e) {}
+            ['al-date', 'al-date-edit'].forEach(function(id){
+                var el = document.getElementById(id);
+                if (!el) return;
+                try {
+                    jQuery(el).persianDatepicker({
+                        format: 'YYYY/MM/DD', initialValue: false, persianDigit: true, autoClose: true
+                    });
+                } catch(e) {}
+            });
         });
         </script>
         <?php endif; ?>
@@ -768,7 +864,10 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         <?php
         $allowedStatusIds = getAllowedStatusIdsForUser();
         $canChangeStatus = has_role('admin') || has_permission('edit_case_status') || has_permission('update_case_status');
-        $canChangeDesigner = canSeeDesignerInfo() && (has_role('admin') || has_permission('edit_cases'));
+        // تغییر طراح: مدیر/کارمند/منشی/تکنسین؛ و «مدیر طراح» فقط برای کیس‌های تیمِ خودش
+        // (canAssignDesignerOnCase همین قاعده را اعمال می‌کند و batch_update_designer.php هم
+        //  همان را سمت سرور بررسی می‌کند).
+        $canChangeDesigner = canSeeDesignerInfo() && canAssignDesignerOnCase($case, $user);
         ?>
         <?php if ($canChangeStatus || $canChangeDesigner): ?>
         <style>
@@ -1220,7 +1319,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             $scanTs = $firstScanAt ? strtotime($firstScanAt) : 0;
             $elapsedHours = $scanTs ? ($nowTs - $scanTs) / 3600 : null;
 
-            $designExts = ['stl', 'ply', 'stp', 'step', 'obj', '3mf'];
+            $designExts = ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', '3mf'];
             $hasDesignFile = false;
             $designAt = null;
             foreach ($files as $f) {
@@ -1298,7 +1397,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             </style>
             <strong>آپلود فایل</strong>
             <form id="case-upload-form" method="post" enctype="multipart/form-data" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px;">
-                <input type="file" id="case-upload-input" name="case_files[]" accept=".stl,.ply,.stp,.step,.obj,.3mf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.rar,.zip,.pdf,.matrix4,.dentalProject,.iftScan,.constructionInfo,.dcm,.dicom,.txt,.xml,.html,.htm" multiple hidden>
+                <input type="file" id="case-upload-input" name="case_files[]" accept=".stl,.ply,.xyz,.stp,.step,.obj,.mtl,.3mf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.rar,.zip,.pdf,.matrix4,.dentalProject,.iftScan,.constructionInfo,.dcm,.dicom,.txt,.xml,.json,.html,.htm" multiple hidden>
                 <?php // انتخاب پوشه: مرورگر خودِ پوشه را نمی‌فرستد بلکه همهٔ فایل‌های داخلش را با مسیر نسبی می‌دهد
                 // ⚠️ این input را نباید با `hidden`/display:none پنهان کرد؛ کروم در آن حالت
                 // انتخابگرِ پوشه را باز نمی‌کند و به انتخابگرِ فایل برمی‌گردد. پس با استایلِ
@@ -1362,7 +1461,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             var listEl      = document.getElementById('case-upload-folder-list');
             // فایل‌های انتخاب‌شده (شامل مسیر نسبی) — چون input.files با هر انتخاب خالی می‌شود
             var picked = [];
-            var ALLOWED = <?= json_encode(['stl','ply','stp','step','obj','3mf','jpg','jpeg','png','gif','webp','bmp','rar','zip','pdf','matrix4','dentalproject','iftscan','constructioninfo','dcm','dicom','txt','xml','html','htm']) ?>;
+            var ALLOWED = <?= json_encode(['stl','ply','xyz','stp','step','obj','mtl','3mf','jpg','jpeg','png','gif','webp','bmp','rar','zip','pdf','matrix4','dentalproject','iftscan','constructioninfo','dcm','dicom','txt','xml','json','html','htm']) ?>;
             // پوشه‌های موجود کیس (برای نمایش/پیشنهاد) — مقصد آپلود در
             // window.__CASE_UPLOAD_DEST__ نگه داشته می‌شود (نوار مدیریت پوشه).
             var EXISTING_FOLDERS = <?= json_encode(array_values($existingFolderRoots ?? []), JSON_UNESCAPED_UNICODE) ?>;
@@ -1664,6 +1763,30 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         // «Call to undefined function renderFileDetailsView()» روی کیج‌های خالی.
         require_once __DIR__ . '/../includes/file_details_view.php';
 
+        // ── کنترلِ «دادن/گرفتنِ دسترسیِ فایل به طراح» (فقط مدیر کل/مدیر شعبه) ──
+        // فایلِ یک طراح به‌طور پیش‌فرض برای طراحانِ دیگر پنهان است؛ مدیر می‌تواند
+        // از اینجا دسترسیِ صریح برای همان فایل بدهد یا بگیرد.
+        $grantFileAccessHtml = function (string $kind, int $fileId) use ($designers, $user) {
+            if (!is_admin() || empty($designers)) return '';
+            $granted = fileAccessGrantUserIds($kind, $fileId);
+            $opts = '';
+            foreach ($designers as $d) {
+                $did = (int) $d['id'];
+                $mark = in_array($did, $granted, true) ? ' ✓' : '';
+                $opts .= '<option value="' . $did . '">' . htmlspecialchars($d['full_name']) . $mark . '</option>';
+            }
+            return '<details class="js-file-grant" style="display:inline-block; margin:0 2px; vertical-align:middle;">'
+                . '<summary style="cursor:pointer; font-size:0.78rem; color:#0369a1; list-style:none;" title="دادن/گرفتنِ دسترسیِ این فایل برای یک طراح دیگر">🔓</summary>'
+                . '<form method="post" action="grant_file_access.php" style="display:flex; gap:4px; align-items:center; margin-top:4px; flex-wrap:wrap;">'
+                . csrf_field()
+                . '<input type="hidden" name="file_kind" value="' . htmlspecialchars($kind) . '">'
+                . '<input type="hidden" name="file_id" value="' . (int) $fileId . '">'
+                . '<select name="user_id" style="padding:2px 4px; font-size:0.75rem; border:1px solid #d1d5db; border-radius:4px;">' . $opts . '</select>'
+                . '<button type="submit" name="action" value="grant" class="btn" style="padding:2px 6px; font-size:0.72rem; background:#dcfce7; color:#166534;">دادن</button>'
+                . '<button type="submit" name="action" value="revoke" class="btn" style="padding:2px 6px; font-size:0.72rem; background:#fee2e2; color:#991b1b;">گرفتن</button>'
+                . '</form></details>';
+        };
+
         // ── آماده‌سازی: جدا کردن فایل‌های «داخل پوشه» از فایل‌های تکی ──
         // این بخش باید **قبل از** رندر نوار پوشه اجرا شود و به فایل‌ها وابسته نیست،
         // چون باید برای کیسِ بدون فایل هم کار کند (تا کاربر بتواند پوشه بسازد).
@@ -1881,7 +2004,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                     'mime'     => $f['mime'] ?? null,
                     // ستونِ «نوع» در کامپوننت از ext پر می‌شود؛ متادیتای تفصیلی را
                     // در ستونِ نام (زیرِ نام فایل) تزریق می‌کنیم.
-                    'actions'  => $fileActionsHtml($f, $rp ? $rp['rest'] : null),
+                    'actions'  => $fileActionsHtml($f, $rp ? $rp['rest'] : null) . $grantFileAccessHtml('case_file', (int) $f['id']),
                     'name_extra' => $fileMetaHtml($f),
                 ];
             }
@@ -2731,6 +2854,10 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         // ── فایل‌های مرتبط: فایل‌هایی از کیس‌های دیگر که به این کیس وصل شده‌اند ──
         // فایل اصلی در کیسِ خودش می‌ماند و این‌جا فقط «نمایش داده» می‌شود.
         $caseLinkedFiles = getLinkedCaseFilesForCase((int) $case['id']);
+        // همان قاعدهٔ حریم خصوصیِ فایل (فایلِ کیسِ دیگر که توسط طراحِ دیگری آپلود شده)
+        $caseLinkedFiles = array_values(array_filter($caseLinkedFiles, static function ($lf) use ($user) {
+            return canSeeDesignerFile('case_file', (int) ($lf['id'] ?? 0), (int) ($lf['uploader_id'] ?? 0), $user);
+        }));
         ?>
         <?php // ── «فایل‌های مرتبط» و «فایل‌های مشترک (کتابخانه)» کنار هم، هر کدام یک ستون ── ?>
         <style>
@@ -2971,6 +3098,10 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         // ── فایل‌های مشترک/کتابخانه: فایل‌هایی که در «آپلود فایل» گذاشته شده و به این کیس
         //    وصل شده‌اند (هر فایل می‌تواند به چند کیس وصل باشد و در همه دیده شود).
         $caseSharedFiles = getUserUploadsForCase((int) $case['id']);
+        // قاعدهٔ حریم خصوصی: فایل‌های کتابخانه‌ای که طراحِ دیگری آپلود کرده پنهان می‌شوند
+        $caseSharedFiles = array_values(array_filter($caseSharedFiles, static function ($sf) use ($user) {
+            return canSeeDesignerFile('user_upload', (int) ($sf['id'] ?? 0), (int) ($sf['user_id'] ?? 0), $user);
+        }));
         // استخرِ فایل‌های کتابخانه برای اتصال: مدیر همهٔ فایل‌ها، کاربران دیگر فقط فایل‌های خودشان
         $attachPool = [];
         $pool = [];
@@ -3035,6 +3166,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                                 <?php if (is_admin() || (int) ($sf['user_id'] ?? 0) === (int) $user['id']): ?>
                                     <button type="button" class="btn js-vc-unlink" data-upload="<?= (int) $sf['id'] ?>" style="background:#fee2e2; color:#991b1b; padding:3px 8px;" title="حذف اتصال این فایل از این کیس">✕</button>
                                 <?php endif; ?>
+                                <?= $grantFileAccessHtml('user_upload', (int) $sf['id']) ?>
                             </td>
                         </tr>
                     <?php endforeach; ?>
@@ -3104,6 +3236,12 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
         'case-designer-id'       => 'ec-designer-id',
         'case-design-note'       => 'ec-design-note',
         'case-clinic-id'         => 'ec-clinic-id',
+        'lab-group'              => 'ec-lab-group',
+        'lab-label'              => 'ec-lab-label',
+        'case-lab-id'            => 'ec-lab-id',
+        'case-lab-fee-group'     => 'ec-lab-fee-group',
+        'case-lab-fee-label'     => 'ec-lab-fee-label',
+        'case-lab-fee-note'      => 'ec-lab-fee-note',
         'case-scan-body-group'   => 'ec-scan-body-group',
         'case-scan-body-type'    => 'ec-scan-body-type',
         'case-connection-group'  => 'ec-connection-group',
@@ -3445,6 +3583,8 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
         array_map(function ($p) { return (int) (!empty($p['requires_scan_body'])); }, array_column($prices, null, 'id')),
         JSON_UNESCAPED_UNICODE
     ) ?>;
+    // خدماتی که فیلدِ «نوع اتصال» لازم دارند (پرچم مستقلِ requires_connection_type).
+    var SVC_REQUIRES_CONNECTION = <?= json_encode(serviceConnectionTypeMap(), JSON_UNESCAPED_UNICODE) ?>;
     // خدماتی که فیلدِ «نوع فیکسچر» لازم دارند (کاستوم اباتمنت کره‌ای/اروپایی).
     // (نقطهٔ واحدِ قاعده: serviceFixtureTypeMap — شامل خدماتِ «کاستوم اباتمنت» حتی
     //  وقتی تیکِ requires_fixture_type در دیتابیس خورده نباشد.)
@@ -3489,14 +3629,17 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
         var el = ecServiceEl();
         var v = el ? String(el.value || '') : '';
         var on = v !== '' && !!SVC_REQUIRES_SCAN_BODY[v];
+        var onConn = v !== '' && !!SVC_REQUIRES_CONNECTION[v];
         var onFix = v !== '' && !!SVC_REQUIRES_FIXTURE[v];
-        // فیلدهای نوع اسکن‌بادی + نوع اتصال با هم ظاهر/ناپدید می‌شوند
+        // هر فیلد فقط با پرچمِ مربوط به خودش نمایش داده می‌شود.
         if (wrap) wrap.style.display = on ? 'block' : 'none';
-        if (connWrap) connWrap.style.display = on ? 'block' : 'none';
+        if (connWrap) connWrap.style.display = onConn ? 'block' : 'none';
         if (fixWrap) fixWrap.style.display = onFix ? 'block' : 'none';
         if (!on) {
             var sel = document.getElementById('ec-scan-body-type');
             if (sel) sel.value = '';
+        }
+        if (!onConn) {
             var connSel = document.getElementById('ec-connection-type');
             if (connSel) connSel.value = '';
         } else {
@@ -3515,7 +3658,7 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
     (function(){
         var svcInit = ecServiceEl();
         var svcId = svcInit ? String(svcInit.value || '') : '';
-        if (svcId && SVC_REQUIRES_SCAN_BODY[svcId]) {
+        if (svcId && SVC_REQUIRES_CONNECTION[svcId]) {
             var connInit = document.getElementById('ec-connection-type');
             var savedConn = <?= json_encode((string) ($case['connection_type'] ?? ''), JSON_UNESCAPED_UNICODE) ?>;
             if (connInit) connInit.value = savedConn;
@@ -3534,14 +3677,15 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
     }
     function ecApplyServiceDesignDefault(serviceChanged){
         if (!ecServiceRequiresDesign()) {
-            if (serviceChanged && ecDesignerEl) {
-                // گزینهٔ «بدون طراح» اگر رندر نشده باشد، اضافه می‌شود تا انتخاب واقعاً پاک شود
+            // خدمت بدون نیاز به طراحی → طراح همیشه «بدون طراح» شود و از ادامهٔ قاعدهٔ پیش‌فرض برنگردد
+            if (ecDesignerEl) {
                 if (!ecDesignerEl.querySelector('option[value=""]')) {
                     ecDesignerEl.insertBefore(new Option('بدون طراح', ''), ecDesignerEl.firstChild);
                 }
                 ecDesignerEl.value = '';
             }
             ecSetNote(ecDesignNoteEl, 'برای این خدمت طراحی لازم نیست؛ کیس به‌صورت پیش‌فرض بدون طراح و با هزینهٔ طراحیِ ۰ ثبت می‌شود.');
+            return;
         }
 
         // قاعدهٔ «طراح پیش‌فرضِ خدمت» (price_form.php): 0 = هیچ‌کس، >0 = همان طراح
@@ -3688,7 +3832,60 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
         }
     });
 
-    function toggleLabGroup(){
+    // ─── «فی برونسپاری با لابراتوار همکار» در فرم ویرایش (lab_in / lab_out / برونسپاری جانبی) ───
+    function ecLabFeeEls(){
+        var svcEl = document.querySelector('#edit-case-form [name="service_id"]');
+        return {
+            group: document.getElementById('ec-lab-fee-group'),
+            label: document.getElementById('ec-lab-fee-label'),
+            note:  document.getElementById('ec-lab-fee-note'),
+            input: document.getElementById('ec-outsourced-rate'),
+            type:  String((document.getElementById('ec-case-type') || {}).value || 'doctor'),
+            lab:   String((document.getElementById('ec-lab-id') || {}).value || ''),
+            svc:   String((svcEl || {}).value || ''),
+            sideLab: String((document.querySelector('#edit-case-form [name="outsourced_lab_id"]') || {}).value || ''),
+            sideSvc: String((document.querySelector('#edit-case-form [name="outsourced_service_id"]') || {}).value || '')
+        };
+    }
+    function ecUnitPriceEl(){ return document.querySelector('#edit-case-form [name="unit_price"]'); }
+    function ecFetchLabOutsourceRate(){
+        var e = ecLabFeeEls();
+        if (!e.input || e.type !== 'lab_out' || !e.lab || !e.svc) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', 'get_outsource_rate.php?lab_id=' + encodeURIComponent(e.lab) + '&service_id=' + encodeURIComponent(e.svc), true);
+        xhr.setRequestHeader('X-CSRF-Token', csrf);
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.onload = function(){
+            var resp = null;
+            try { resp = JSON.parse(xhr.responseText); } catch(err){}
+            if (resp && resp.rate != null) e.input.value = Math.round(Number(resp.rate));
+        };
+        xhr.send();
+    }
+    function ecSyncLabFee(opts){
+        opts = opts || {};
+        var e = ecLabFeeEls();
+        if (!e.group || !e.input) return;
+        var isLabType = (e.type === 'lab_in' || e.type === 'lab_out');
+        var hasSide = !!e.sideLab;
+        if (!isLabType && !hasSide) { e.group.style.display = 'none'; return; }
+        e.group.style.display = 'block';
+        if (isLabType && e.type === 'lab_in') {
+            if (e.label) e.label.textContent = 'فی لابراتوار همکار (تومان)';
+            if (e.note) e.note.textContent = 'ما از لابراتوار همکار می‌گیریم.';
+            var up = ecUnitPriceEl();
+            if (up && String(up.value || '') !== '' && !opts.fromFee) e.input.value = up.value;
+        } else if (isLabType && e.type === 'lab_out') {
+            if (e.label) e.label.textContent = 'فی برونسپاری به لابراتوار (تومان)';
+            if (e.note) e.note.textContent = 'ما به لابراتوار همکار می‌پردازیم.';
+            if (opts.fetch) ecFetchLabOutsourceRate();
+        } else {
+            if (e.label) e.label.textContent = 'نرخ برونسپاری جانبی (تومان)';
+            if (e.note) e.note.textContent = 'ما به لابراتوار جانبی می‌پردازیم.';
+            if (opts.fetch && e.sideLab && e.sideSvc) ecFetchOutsourceRate();
+        }
+    }
+    function toggleLabGroup(fetchRate){
         var typeSel = document.getElementById('ec-case-type');
         var labLabel = document.getElementById('ec-lab-label');
         var labGroup = document.getElementById('ec-lab-group');
@@ -3701,9 +3898,25 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
             else if (typeSel.value === 'lab_out') labLabel.textContent = 'لابراتوار برون‌سپاری (گیرنده کار)';
             else labLabel.textContent = 'لابراتوار';
         }
+        ecSyncLabFee({ fetch: !!fetchRate });
     }
     document.addEventListener('change', function(e){
-        if (e.target && e.target.id === 'ec-case-type') toggleLabGroup();
+        if (e.target && e.target.id === 'ec-case-type') toggleLabGroup(true);
+        if (e.target && (e.target.id === 'ec-lab-id' || e.target.name === 'service_id')) ecSyncLabFee({ fetch: true });
+    });
+    // هم‌گام‌سازی دوطرفهٔ «فی برونسپاری» و «فی خدمت» برای کیس lab_in
+    document.addEventListener('input', function(e){
+        if (!e.target) return;
+        var typeSel = document.getElementById('ec-case-type');
+        var type = typeSel ? typeSel.value : 'doctor';
+        if (type !== 'lab_in') return;
+        if (e.target.id === 'ec-outsourced-rate') {
+            var up = ecUnitPriceEl();
+            if (up) up.value = e.target.value;
+        } else if (e.target.name === 'unit_price') {
+            var f = document.getElementById('ec-outsourced-rate');
+            if (f) f.value = e.target.value;
+        }
     });
 
     // Auto-fill the side-outsourcing rate from outsource_rates when lab+service are chosen.
@@ -3733,6 +3946,7 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
     }
     document.addEventListener('change', function(e){
         if (e.target && (e.target.name === 'outsourced_lab_id' || e.target.name === 'outsourced_service_id')) {
+            ecSyncLabFee();
             ecFetchOutsourceRate();
         }
     });
@@ -3743,13 +3957,14 @@ $editCaseFormCtx = caseFormContextForCurrentUser([
         if (msgEl) msgEl.textContent = '';
         if (window.CaseTeethPicker) { CaseTeethPicker.setValue(originalTeeth); }
         toggleLabGroup();
+        ecSyncLabFee({});
         ecRestoreShade();
         // «نوع اتصال» و «نوع فیکسچر» به مقدارِ ذخیره‌شدهٔ کیس برگردند (اگر کاربر
         // بدون ذخیره تغییرشان داده بود، نباید روی حالتِ جدید باقی بمانند)
         (function(){
             var svc = ecServiceEl();
             var svcId = svc ? String(svc.value || '') : '';
-            if (svcId && SVC_REQUIRES_SCAN_BODY[svcId]) {
+            if (svcId && SVC_REQUIRES_CONNECTION[svcId]) {
                 var c = document.getElementById('ec-connection-type');
                 if (c) c.value = <?= json_encode((string) ($case['connection_type'] ?? ''), JSON_UNESCAPED_UNICODE) ?>;
             }

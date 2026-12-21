@@ -142,6 +142,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                     <th>کیس</th>
                                     <th>بیمار</th>
                                     <th>خدمت</th>
+                                    <th>وضعیت</th>
                                     <th>تعداد</th>
                                     <th>نرخ (تومان)</th>
                                     <th>جمع (تومان)</th>
@@ -154,6 +155,7 @@ if (($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['generate'])) || $sel
                                         <td>#<?= (int) $c['id'] ?></td>
                                         <td><?= htmlspecialchars($c['patient_name'] ?: '—') ?></td>
                                         <td><?= htmlspecialchars($c['_bill_service_title'] ?: '—') ?></td>
+                                        <td><?= htmlspecialchars($c['status_name'] ?? '—') ?></td>
                                         <td><?= toPersianDigits((int) $c['_bill_qty']) ?></td>
                                         <td><?= formatAmountToman((float) $c['unit_rate']) ?><?php if ($c['unit_rate'] === null): ?> <span class="warn-missing">(نرخ ثبت نشده)</span><?php endif; ?></td>
                                         <td><?= formatAmountToman((float) $c['_bill_amount']) ?></td>

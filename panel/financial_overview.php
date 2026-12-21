@@ -569,15 +569,41 @@ try {
             'invoiced'      => 0.0,
             'paid_amount'   => 0.0,
             'debt'          => 0.0,
+            'invoiced_debt' => 0.0,
             'payable_due'   => (float) $p['due'],
             'net'           => -1 * (float) $p['due'],
         ];
     }
 
+    // ── «سهم لابراتوار»، «کارِ فاکتورنشده» و «بدهیِ کل» — هم‌خوان با داشبورد ──
+    // فقط بدهیِ فاکتورها کافی نیست: (۱) کیس‌های فاکتورنشده در آن نمی‌آیند و
+    // (۲) اگر فاکتور پزشک/کلینیک شاملِ کارِ لابراتواری باشد، سهمِ لابراتوار نباید
+    // بدهیِ پزشک شمرده شود. همهٔ این‌ها از **یک منبع** (`partyDebtBreakdown`) می‌آید
+    // تا این تب، داشبورد و فاکتورها یک عدد بدهند.
+    foreach ($debtRows as &$r) {
+        $r['uninvoiced_work'] = 0.0;
+        $r['inv_lab_share']   = 0.0;
+        // «بدهی فاکتورشده» = مبلغ فاکتورها منهای جمع پرداختی‌ها
+        $r['invoiced_debt']   = (float) ($r['invoiced'] ?? 0) - (float) ($r['paid_amount'] ?? 0);
+        $r['total_debt']      = (float) ($r['net'] ?? $r['debt']);
+        if (($r['kind'] ?? '') !== 'lab' && (int) ($r['doctor_id'] ?? 0) > 0) {
+            try {
+                $bdOpts = is_root_admin() ? [] : ['branch_id' => (int) $bid];
+                $bd = partyDebtBreakdown((string) $r['kind'], (int) $r['doctor_id'], $bdOpts);
+                $r['uninvoiced_work'] = (float) ($bd['uninvoiced'] ?? 0);
+                $r['inv_lab_share']   = (float) ($bd['inv_lab_share'] ?? 0);
+                $r['total_debt']      = (float) ($bd['total'] ?? $r['total_debt']);
+            } catch (\Throwable $e) {
+                // بدونِ تفکیک — همان بدهیِ فاکتورها نمایش داده می‌شود
+            }
+        }
+    }
+    unset($r);
+
     foreach ($debtRows as $r) {
         $k = $r['kind'];
         // کارت‌ها و جمعِ کل بر مبنای «خالص» است (برای لابراتوارها منفی هم می‌شود)
-        $debtTotals[$k] = ($debtTotals[$k] ?? 0) + (float) ($r['net'] ?? $r['debt']);
+        $debtTotals[$k] = ($debtTotals[$k] ?? 0) + (float) ($r['total_debt'] ?? $r['net'] ?? $r['debt']);
         $debtCounts[$k] = ($debtCounts[$k] ?? 0) + (int) ($r['unpaid_count'] ?? 0);
     }
 } catch (\Throwable $e) {
@@ -856,8 +882,16 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
     ];
     ?>
     <p style="margin:0 0 14px; font-size:0.85rem; color:#525252;">
-        بدهی = مبلغ <b>فاکتورهای پرداخت‌نشده</b> منهای پرداخت‌های جزئیِ ثبت‌شده (خالص). این جدول مستقل از بازهٔ تاریخِ بالای صفحه است
+        <b>بدهی فاکتورشده</b> = مبلغ فاکتورها منهای جمع پرداختی‌ها. این جدول مستقل از بازهٔ تاریخِ بالای صفحه است
         (تصویر لحظه‌ایِ بدهی‌ها). برای ثبت پرداخت/دریافت: «مالی → دریافتی».
+        <br>
+        <b>بدهی کل</b> = بدهیِ واقعیِ طرف‌حساب = (مجموع کارهای انجام‌شده − پرداخت‌شده) = بدهی فاکتورشده + کار فاکتورنشده.
+        این همان عددی است که در کارتِ بدهیِ داشبورد دیده می‌شود.
+        <br>
+        <b>قاعدهٔ لابراتوار:</b> بدهی پزشک/کلینیک/لابراتوار از هم مستقل است. فقط کیس‌های
+        «کار از لابراتوار همکار» (lab_in) جزو حساب لابراتوار هستند (لابراتوار طرف‌حساب ماست و پزشک بدهکار نیست).
+        کیس‌های «برون‌سپاری به لابراتوار» (lab_out) و برون‌سپاری جانبی کامل جزو بدهیِ پزشک/کلینیک
+        هستند و سهم لابراتوار از بدهی او کسر نمی‌شود؛ حساب ما با آن لابراتوار جداست.
         <br>
         <b>لابراتوارها:</b> مبلغِ نمایش‌داده‌شده <b>خالص</b> است = فاکتورهای INV-LAB پرداخت‌نشده (طلبِ ما) − فاکتورهای برون‌سپاریِ پرداخت‌نشده (بدهیِ ما).
         عددِ منفی یعنی ما به آن لابراتوار بدهکاریم.
@@ -893,10 +927,14 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
                             <th style="text-align:center; padding:8px; border-bottom:1px solid #e5e7eb;">فاکتور پرداخت‌نشده</th>
                             <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;">مبلغ فاکتورها</th>
                             <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;">پرداخت‌شده</th>
+                            <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;" title="مبلغ فاکتورها منهای جمع پرداختی‌ها">بدهی فاکتورشده</th>
+                            <?php if ($k !== 'lab'): ?>
+                            <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;" title="کیس‌های انجام‌شده‌ای که هنوز فاکتور نشده‌اند">کار فاکتورنشده</th>
+                            <?php endif; ?>
                             <?php if ($k === 'lab'): ?>
                             <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;">بدهی ما به لابراتوار</th>
                             <?php endif; ?>
-                            <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;">بدهی خالص</th>
+                            <th style="text-align:left; padding:8px; border-bottom:1px solid #e5e7eb;"><?= $k === 'lab' ? 'بدهی خالص' : 'بدهی کل' ?></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -914,11 +952,17 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
                             <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:center;"><?= toPersianDigits((int) ($r['unpaid_count'] ?? 0)) ?></td>
                             <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left;"><?= formatAmountToman((float) $r['invoiced']) ?></td>
                             <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left; color:#166534;"><?= formatAmountToman((float) $r['paid_amount']) ?></td>
+                            <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left; color:#b91c1c; font-weight:700;"
+                                title="مبلغ فاکتورها منهای جمع پرداختی‌ها"><?= formatAmountToman((float) ($r['invoiced_debt'] ?? ((float) $r['invoiced'] - (float) $r['paid_amount']))) ?></td>
+                            <?php if ($k !== 'lab'): ?>
+                            <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left; color:#0369a1;"
+                                title="کیس‌های انجام‌شده‌ای که هنوز فاکتور نشده‌اند"><?= formatAmountToman((float) ($r['uninvoiced_work'] ?? 0)) ?></td>
+                            <?php endif; ?>
                             <?php if ($k === 'lab'): ?>
                             <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left; color:#b45309;"><?= formatAmountToman((float) ($r['payable_due'] ?? 0)) ?></td>
                             <?php endif; ?>
                             <?php
-                            $netVal = (float) ($r['net'] ?? $r['debt']);
+                            $netVal = (float) ($r['total_debt'] ?? $r['net'] ?? $r['debt']);
                             $netColor = $netVal > 0.01 ? '#b91c1c' : ($netVal < -0.01 ? '#0369a1' : '#166534');
                             ?>
                             <td style="padding:8px; border-bottom:1px solid #f1f5f9; text-align:left; font-weight:bold; color:<?= $netColor ?>;"><?= formatAmountToman($netVal) ?></td>
@@ -929,6 +973,10 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
                             <td style="padding:8px; text-align:center;"><?= toPersianDigits($debtCounts[$k]) ?></td>
                             <td style="padding:8px; text-align:left;"><?= formatAmountToman(array_sum(array_map(function ($r) { return (float) $r['invoiced']; }, $rows))) ?></td>
                             <td style="padding:8px; text-align:left; color:#166534;"><?= formatAmountToman(array_sum(array_map(function ($r) { return (float) $r['paid_amount']; }, $rows))) ?></td>
+                            <td style="padding:8px; text-align:left; color:#b91c1c;"><?= formatAmountToman(array_sum(array_map(function ($r) { return (float) ($r['invoiced_debt'] ?? ((float) $r['invoiced'] - (float) $r['paid_amount'])); }, $rows))) ?></td>
+                            <?php if ($k !== 'lab'): ?>
+                            <td style="padding:8px; text-align:left; color:#0369a1;"><?= formatAmountToman(array_sum(array_map(function ($r) { return (float) ($r['uninvoiced_work'] ?? 0); }, $rows))) ?></td>
+                            <?php endif; ?>
                             <?php if ($k === 'lab'): ?>
                             <td style="padding:8px; text-align:left; color:#b45309;"><?= formatAmountToman(array_sum(array_map(function ($r) { return (float) ($r['payable_due'] ?? 0); }, $rows))) ?></td>
                             <?php endif; ?>
@@ -1003,6 +1051,9 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
                                 <?php else: ?>
                                     <th style="text-align:left; padding:7px 8px; border-bottom:1px solid #e5e7eb;">مبلغ فاکتور / خالص</th>
                                 <?php endif; ?>
+                                <?php if ($sk === 'branches'): ?>
+                                    <th style="text-align:left; padding:7px 8px; border-bottom:1px solid #e5e7eb;" title="فاکتورشده منهای جمع پرداختی‌ها (فقط بخش فاکتورشده)">بدهی فاکتورشده</th>
+                                <?php endif; ?>
                                 <th style="text-align:left; padding:7px 8px; border-bottom:1px solid #e5e7eb;">خالص حساب</th>
                             </tr>
                         </thead>
@@ -1040,6 +1091,11 @@ panel_layout_start('بررسی وضعیت درآمد و هزینه');
                                     <td style="padding:7px 8px; border-bottom:1px solid #f1f5f9; text-align:left; color:#64748b;">
                                         <?= formatAmountToman(abs($amt)) ?>
                                         <?php if (!empty($it['count'])): ?><small style="color:#94a3b8;"> (<?= toPersianDigits((int) $it['count']) ?>)</small><?php endif; ?>
+                                    </td>
+                                <?php endif; ?>
+                                <?php if ($sk === 'branches'): $invVal = (float) ($it['invoiced'] ?? 0); ?>
+                                    <td style="padding:7px 8px; border-bottom:1px solid #f1f5f9; text-align:left; color:<?= $invVal > 0.01 ? '#b91c1c' : ($invVal < -0.01 ? '#0369a1' : '#475569') ?>;">
+                                        <?= ($invVal > 0.01 ? '+' : '') . formatAmountToman($invVal) ?>
                                     </td>
                                 <?php endif; ?>
                                 <td style="padding:7px 8px; border-bottom:1px solid #f1f5f9; text-align:left; font-weight:700; color:<?= $col ?>;">

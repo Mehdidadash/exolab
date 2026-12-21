@@ -72,9 +72,11 @@ if ($isDoctor && !$isClinicOwner) {
     $params[] = $user['id'];
     $params[] = $user['id'];
 } elseif ($isDesigner) {
-    // Designers only see cases where they are assigned as the designer
-    $whereClauses[] = 'c.designer_id = ?';
-    $params[] = $user['id'];
+    // طراح فقط کیس‌های خودش را می‌بیند؛ «مدیر طراح» کیس‌های طراحانِ زیرمجموعه‌اش را هم می‌بیند.
+    $designerScopeIds = designerScopeIds($user);
+    if (empty($designerScopeIds)) $designerScopeIds = [(int) $user['id']];
+    $whereClauses[] = 'c.designer_id IN (' . implode(',', array_fill(0, count($designerScopeIds), '?')) . ')';
+    foreach ($designerScopeIds as $did) $params[] = $did;
 } elseif (has_permission('view_clinic_cases')) {
     // Clinic users see cases of their subordinate doctors
     $clinicScope = getClinicScope('c');
@@ -190,8 +192,10 @@ if ($isDoctor && !$isClinicOwner) {
     $totalStmt = $db->prepare('SELECT COUNT(*) FROM cases WHERE lab_id = ? OR outsourced_lab_id = ? OR designer_id = ?');
     $totalStmt->execute([$user['id'], $user['id'], $user['id']]);
 } elseif ($isDesigner) {
-    $totalStmt = $db->prepare('SELECT COUNT(*) FROM cases WHERE designer_id = ?');
-    $totalStmt->execute([$user['id']]);
+    $designerScopeIds = designerScopeIds($user);
+    if (empty($designerScopeIds)) $designerScopeIds = [(int) $user['id']];
+    $totalStmt = $db->prepare('SELECT COUNT(*) FROM cases WHERE designer_id IN (' . implode(',', array_fill(0, count($designerScopeIds), '?')) . ')');
+    $totalStmt->execute($designerScopeIds);
 } elseif (has_permission('view_clinic_cases') && $user['role'] === 'clinic') {
     // ⚠️ کوئریِ دامنهٔ کلینیک با alias «c» ساخته می‌شود → باید جدول هم alias داشته باشد
     // (قبلاً «FROM cases» بدون alias بود و برای کاربران کلینیک خطای Unknown column می‌داد).
@@ -462,7 +466,7 @@ foreach ($rows as $r) {
         $labHtml,
         $actionDropdown,
         canSeeDesignerInfo()
-            ? ($r['designer_name'] ?: '—')
+            ? designerNameForDisplay((int) ($r['designer_id'] ?? 0), (string) ($r['designer_name'] ?? ''), $user)
             : ($externalDesignerName !== '' ? $externalDesignerName : '—'),
         $r['file_count'] ?: 0,
         $r['label_printed_at'] ?? null,

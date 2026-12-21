@@ -14,6 +14,9 @@ require_login();
 
 $user     = current_user();
 $folder   = sanitizeRelPath((string) ($_GET['folder'] ?? ''));
+
+// قفلِ نشست را آزاد کن (ساختِ ZIP ممکن است طولانی باشد)
+panel_close_session_early();
 $caseId   = !empty($_GET['case']) ? (int) $_GET['case'] : 0;
 $scopeAll = !empty($_GET['all']) && (is_admin() || $user['role'] === 'designer');
 
@@ -54,23 +57,75 @@ if (empty($rows)) {
     die('فایلی در این پوشه یافت نشد.');
 }
 
+// ─── اگر کیس مشخص نشده باشد ولی همهٔ فایل‌های این پوشه به «یک» کیس الصاق شده‌اند،
+//     همان کیس را برای نام‌گذاریِ ZIP/پوشه در نظر می‌گیریم (خواستهٔ کاربر ۲۰۲۶-۱۱-۲۹).
+if ($caseId <= 0) {
+    $linked = [];
+    foreach ($rows as $up) {
+        if (!empty($up['case_id'])) {
+            $linked[(int) $up['case_id']] = true;
+        }
+    }
+    $uids = array_map(fn($u) => (int) $u['id'], $rows);
+    if (!empty($uids)) {
+        try {
+            $ph  = implode(',', array_fill(0, count($uids), '?'));
+            $lst = db()->prepare("SELECT DISTINCT case_id FROM user_upload_case_links WHERE upload_id IN ($ph) AND case_id IS NOT NULL");
+            $lst->execute($uids);
+            foreach ($lst->fetchAll(PDO::FETCH_COLUMN) as $cid) {
+                if ((int) $cid > 0) $linked[(int) $cid] = true;
+            }
+        } catch (\Throwable $e) {
+            // جدول پیوند در دسترس نیست — همان case_id قدیمی کافی است
+        }
+    }
+    if (count($linked) === 1) {
+        $caseId = (int) array_key_first($linked);   // فقط برای نام‌گذاری
+    }
+}
+
 // ─── فیلتر دسترسی + ساخت لیست فایل‌های ZIP ───
+// نامِ پوشهٔ ریشه داخلِ ZIP: اگر به کیس الصاق شده باشد طبق قاعدهٔ نام‌گذاری
+// ({شماره کیس}_{بیمار}_{سایه}_{دندان}_{پوشه}) تغییر می‌کند؛ وگرنه همان نامِ پوشه.
+// ⚠️ نامِ فایل‌های داخلِ پوشه دست‌نخورده می‌ماند (بافت/رنگِ مدل‌ها به نامِ نسبی وابسته است).
+$zipBaseName = ($caseId > 0) ? caseDownloadBaseName($caseId, $root) : '';
+if ($zipBaseName === '') {
+    $zipBaseName = preg_replace('/[<>:"\/\\\\|?*\x00-\x1F]+/u', '-', $root);
+    $zipBaseName = trim((string) $zipBaseName, " _-.") ?: 'folder';
+}
+
 $zipFiles = [];
 foreach ($rows as $up) {
     if (!userCanViewUserUpload($up, $user)) {
+        continue;
+    }
+    // حریم خصوصیِ طراحان: فایلِ کتابخانه‌ای که «طراحِ دیگر» آپلود کرده داخلِ ZIP نمی‌آید
+    if (!canSeeDesignerFile('user_upload', (int) $up['id'], (int) ($up['user_id'] ?? 0), $user)) {
         continue;
     }
     $path = resolve_upload_path('user/' . $up['filename']);
     if (!is_file($path)) {
         continue;
     }
-    // نام داخل ZIP: ساختار پوشه حفظ می‌شود (rel_path) و نام نمایشی خواناست.
-    // چون فایل روی دیسک نام تصادفی دارد، از original_name برای نام نهایی استفاده می‌کنیم:
-    //   <root>/<زیرپوشه‌ها>/<original_name>
+    // ساختار پوشه حفظ می‌شود: <ریشه>/<زیرپوشه‌ها>/<نام اصلی فایل>
+    // ⚠️ rel_path نامِ خودِ فایل را هم دارد → dirname آن همان زیرپوشه‌ها است
     $rel  = sanitizeRelPath($up['rel_path'] ?? null) ?? $root;
-    $dir  = (str_contains($rel, '/')) ? dirname($rel) : $rel;
-    $name = ($dir !== '' && $dir !== '.' ? $dir . '/' : '') . basename((string) $up['original_name']);
-    $zipFiles[] = ['path' => $path, 'name' => $name];
+    $inner = ($rel !== $root && str_starts_with($rel, $root . '/')) ? substr($rel, strlen($root) + 1) : '';
+    $inner = trim(str_replace('\\', '/', (string) $inner), '/');
+    $sub   = ($inner !== '') ? trim((string) dirname($inner), '/') : '';
+    if ($sub === '.' || $sub === '') {
+        $sub = '';
+    }
+    $orig = caseFileDownloadName(
+        $up['original_name'] ?? null,
+        $caseId > 0 ? $caseId : null,
+        $rel,
+        caseFileIsDesign($up['file_type'] ?? null, $up['original_name'] ?? null)
+    );
+    if ($orig === '') {
+        $orig = basename((string) $up['filename']);
+    }
+    $zipFiles[] = ['path' => $path, 'name' => $zipBaseName . '/' . ($sub !== '' ? $sub . '/' : '') . $orig];
 }
 
 if (empty($zipFiles)) {
@@ -95,10 +150,15 @@ if (!buildZipFromFiles($zipFiles, $zipPath, $zipErrors)) {
 }
 
 // ─── ارسال به کاربر ───
-$downloadName = $safeRoot . '.zip';
+// نامِ فایل ZIP: اگر متصل به کیس است → طبق قاعدهٔ نام‌گذاری؛ وگرنه نامِ پوشه.
+$downloadName = ($caseId > 0 ? caseDownloadBaseName($caseId, $root) : '');
+if ($downloadName === '') {
+    $downloadName = $safeRoot;
+}
+$downloadName = str_replace(["\r", "\n", '"'], '', $downloadName) . '.zip';
 while (ob_get_level() > 0) { ob_end_clean(); }
 header('Content-Type: application/zip');
-header('Content-Disposition: attachment; filename="' . str_replace(["\r", "\n", '"'], '', $downloadName) . '"');
+header('Content-Disposition: attachment; filename="' . $downloadName . '"; filename*=UTF-8\'\'' . rawurlencode($downloadName));
 header('Content-Length: ' . filesize($zipPath));
 header('Cache-Control: private, max-age=0');
 header('Pragma: public');

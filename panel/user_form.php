@@ -22,7 +22,7 @@ if ($editing) {
         exit;
     }
     // مدیر شعبه فقط کاربرانِ شعبهٔ خودش را می‌تواند ویرایش کند
-    if (!can_manage_target_user($user)) {
+    if (!can_edit_target_user($user)) {
         header('Location: users.php?error=not_allowed');
         exit;
     }
@@ -171,18 +171,26 @@ $frmErrMsg = [
         </script>
         <div class="form-group">
             <label for="branch_id">شعبه</label>
+            <?php
+            // شعبهٔ نمایشی: کاربرِ جدید = شعبهٔ خودِ مدیر؛ ویرایش = شعبهٔ فعلیِ همان کاربر.
+            // مدیر شعبه میتواند تنظیماتِ کاربرانِ دیگر شعبه‌ها/طراحانِ سراسری را هم ویرایش کند،
+            // ولی شعبهٔ آن کاربر دست‌نخورده می‌ماند (save_user.php همین را اعمال می‌کند).
+            $formBranchId = $editing ? ($user['branch_id'] ?? null) : $myBranchId;
+            ?>
             <select id="branch_id" name="branch_id"<?= $isRoot ? '' : ' disabled' ?>>
                 <?php if ($isRoot): ?>
                     <option value="">— کل/سراسری (فقط ادمین اصلی) —</option>
+                <?php elseif ($formBranchId === null): ?>
+                    <option selected>— کل/سراسری —</option>
                 <?php endif; ?>
                 <?php foreach (getAllBranches() as $b): ?>
-                    <option value="<?= (int) $b['id'] ?>" <?= (int) ($user['branch_id'] ?? ($isRoot ? 0 : $myBranchId)) === (int) $b['id'] ? 'selected' : '' ?>><?= htmlspecialchars($b['name']) ?></option>
+                    <option value="<?= (int) $b['id'] ?>" <?= (int) $formBranchId === (int) $b['id'] ? 'selected' : '' ?>><?= htmlspecialchars($b['name']) ?></option>
                 <?php endforeach; ?>
             </select>
             <?php if (!$isRoot): ?>
                 <!-- مقدارِ شعبه همیشه ارسال شود (select غیرفعال مقدار نمی‌فرستد) -->
-                <input type="hidden" name="branch_id" value="<?= (int) $myBranchId ?>">
-                <small style="color:#525252;">مدیر شعبه فقط می‌تواند کاربرانِ شعبهٔ خودش را مدیریت کند.</small>
+                <input type="hidden" name="branch_id" value="<?= $formBranchId === null ? '' : (int) $formBranchId ?>">
+                <small style="color:#525252;">شعبهٔ کاربر تغییر نمی‌کند. شما می‌توانید تنظیماتِ همهٔ کاربران (به‌جز مدیر سیستم و مدیر شعبه) را ویرایش کنید.</small>
             <?php else: ?>
                 <small style="color:#525252;">کاربران شعب‌های فقط داده‌های همان شعبه را می‌بینند.</small>
             <?php endif; ?>
@@ -227,6 +235,38 @@ $frmErrMsg = [
             </label>
             <small style="color:#525252;">فقط یک طراح می‌تواند پیش‌فرض باشد؛ انتخاب این گزینه، قبلی را حذف می‌کند.</small>
         </div>
+        <?php
+        // ── سلسله‌مراتب طراحی ──
+        // «مدیر طراح»: کیس‌های طراحانِ زیرمجموعه‌اش را می‌بیند و طراحی را بین آن‌ها جابه‌جا می‌کند.
+        // «مدیر طراحِ این طراح»: تعیین می‌کند این طراح زیرمجموعهٔ کدام مدیر است.
+        $thisUserId = (int) ($user['id'] ?? 0);
+        $designManagersList = array_values(array_filter(getAllDesignManagers(), function ($m) use ($thisUserId) {
+            return (int) $m['id'] !== $thisUserId;
+        }));
+        $currentDesignManagerId = (int) ($user['design_manager_id'] ?? 0);
+        ?>
+        <div class="form-group" id="design-manager-field">
+            <label>
+                <input type="checkbox" id="is_design_manager" name="is_design_manager" value="1" <?= !empty($user['is_design_manager']) ? 'checked' : '' ?>>
+                مدیر طراح (مدیریتِ کیس‌های طراحانِ زیرمجموعه)
+            </label>
+            <small style="color:#525252;">
+                مدیر طراح می‌تواند همهٔ کیس‌های طراحانِ زیرمجموعهٔ خودش را ببیند و طراحی را به آن‌ها بسپارد یا از آن‌ها بگیرد.
+                نامِ طراحانِ بیرونِ تیم برای طراحان نمایش داده نمی‌شود.
+            </small>
+        </div>
+        <div class="form-group" id="design-manager-parent-field">
+            <label for="design_manager_id">مدیر طراحِ این طراح</label>
+            <select id="design_manager_id" name="design_manager_id">
+                <option value="">— بدون مدیر (طراح مستقل) —</option>
+                <?php foreach ($designManagersList as $dm): ?>
+                    <option value="<?= (int) $dm['id'] ?>" <?= $currentDesignManagerId === (int) $dm['id'] ? 'selected' : '' ?>>
+                        <?= htmlspecialchars($dm['full_name']) ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <small style="color:#525252;">اگر انتخاب شود، این طراح «زیرمجموعهٔ» آن مدیر حساب می‌شود و مدیر می‌تواند طراحی کیس‌های او را مدیریت کند.</small>
+        </div>
         <script>
         function toggleDesignerField(role) {
             var hiddenRoles = ['doctor', 'clinic'];
@@ -237,6 +277,16 @@ $frmErrMsg = [
             toggleDesignerField(roleSelD ? roleSelD.value : '');
         })();
         document.getElementById('role').addEventListener('change', function(){ toggleDesignerField(this.value); });
+
+        // فیلدِ «مدیر طراحِ این طراح» فقط وقتی معنی دارد که کاربر «طراح» باشد.
+        (function () {
+            var cb = document.getElementById('is_designer');
+            var parentField = document.getElementById('design-manager-parent-field');
+            if (!cb || !parentField) return;
+            function syncParent() { parentField.style.display = cb.checked ? 'block' : 'none'; }
+            cb.addEventListener('change', syncParent);
+            syncParent();
+        })();
         </script>
         <div class="form-group">
             <label for="notes">یادداشت</label>

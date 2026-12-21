@@ -16,11 +16,17 @@ if (!empty($_GET['id'])) {
 panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت جدید');
 ?>
 <div class="form-card">
+    <style>
+        .price-form-grid{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px 18px; align-items:start; }
+        .price-form-grid > .form-group{ margin-bottom:0; }
+        @media (max-width:720px){ .price-form-grid{ grid-template-columns:1fr; } }
+    </style>
     <form method="post" action="save_price.php">
         <?= csrf_field() ?>
         <?php if ($editing): ?>
             <input type="hidden" name="id" value="<?= $price['id'] ?>">
         <?php endif; ?>
+        <div class="price-form-grid">
         <div class="form-group">
             <label for="title">عنوان</label>
             <input type="text" id="title" name="title" value="<?= htmlspecialchars($price['title'] ?? '') ?>" required>
@@ -30,7 +36,7 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
             <input type="text" id="short_name" name="short_name" value="<?= htmlspecialchars((string) ($price['short_name'] ?? '')) ?>" maxlength="24" placeholder="ML" style="max-width:180px; font-family:monospace; direction:ltr; text-align:center; font-weight:bold;">
             <small style="display:block; color:#525252; margin-top:4px;">در جدول کیس‌ها و چاپ برچسب به‌جای عنوان کامل استفاده می‌شود (خالی = عنوان کامل). مثال: ML، IM_ML، Ni_Gu</small>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="grid-column:1/-1;">
             <label for="description">توضیحات</label>
             <textarea id="description" name="description" rows="5" required><?= htmlspecialchars($price['description'] ?? '') ?></textarea>
         </div>
@@ -38,6 +44,7 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
             <label>قواعد قیمت‌گذاری</label>
             <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
                 <label style="display:flex; align-items:center; gap:6px; font-weight:400;">
+                    <input type="hidden" name="qty_manual" value="0">
                     <input type="checkbox" name="qty_manual" value="1" style="width:auto;" <?= !empty($price['qty_manual']) ? 'checked' : '' ?>>
                     تعداد دستی (مثل الاینر)
                 </label>
@@ -69,7 +76,7 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
                 خالی بگذارید تا رفتار قبلی حفظ شود (نرخ نامشخص و طراحی ۰).
             </small>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:9;">
             <label for="default_designer_id">طراح پیش‌فرض این خدمت</label>
             <select id="default_designer_id" name="default_designer_id">
                 <?php $curDefDesigner = ($price['default_designer_id'] ?? null); ?>
@@ -84,7 +91,7 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
                 با «بدون طراح»، کیس بدون طراحی باز می‌شود تا در صورت نیاز دستی انتخاب شود.
             </small>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:7;">
             <label for="category">دسته</label>
             <?php $currentCategory = normalizeServiceCategory($price['category'] ?? ''); ?>
             <select id="category" name="category">
@@ -97,41 +104,50 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
                 «مشترک» برای خدماتِ مشترکِ هر دو، «عمومی» برای بقیه.
             </small>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:10;">
             <label for="active">فعال</label>
             <select id="active" name="active">
                 <option value="1" <?= empty($price['active']) || $price['active'] ? 'selected' : '' ?>>بله</option>
                 <option value="0" <?= isset($price['active']) && !$price['active'] ? 'selected' : '' ?>>خیر</option>
             </select>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:12;">
             <label for="display_order">ترتیب نمایش (عدد کوچکتر یعنی جلوتر)</label>
             <input type="number" id="display_order" name="display_order" value="<?= isset($price['display_order']) ? (int)$price['display_order'] : 0 ?>">
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:11;">
             <label for="hide_on_site">نمایش در سایت اصلی (لیست قیمت)</label>
             <select id="hide_on_site" name="hide_on_site">
                 <option value="0" <?= empty($price['hide_on_site']) ? 'selected' : '' ?>>نمایش داده شود</option>
                 <option value="1" <?= !empty($price['hide_on_site']) ? 'selected' : '' ?>>نمایش داده نشود (فقط داخلی)</option>
             </select>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="order:8;">
             <label>ویژگی‌های خدمت</label>
             <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px;">
                 <label style="display:flex; align-items:center; gap:6px; font-weight:400;" title="اگر تیک را بردارید، کیسِ این خدمت به‌صورت پیش‌فرض بدون طراح ثبت می‌شود">
+                    <input type="hidden" name="design_required" value="0">
                     <input type="checkbox" name="design_required" value="1" style="width:auto;" <?= !isset($price['design_required']) || !empty($price['design_required']) ? 'checked' : '' ?>>
                     نیازمند طراحی
                 </label>
                 <label style="display:flex; align-items:center; gap:6px; font-weight:400;" title="مثل اباتمنت کره‌ای/اروپایی و فیکسچر ایمپلنت">
+                    <input type="hidden" name="requires_scan_body" value="0">
                     <input type="checkbox" name="requires_scan_body" value="1" style="width:auto;" <?= !empty($price['requires_scan_body']) ? 'checked' : '' ?>>
                     🧩 نیازمند انتخاب «نوع اسکن‌بادی»
                 </label>
+                <label style="display:flex; align-items:center; gap:6px; font-weight:400;" title="فیلد «نوع اتصال» (پیچ‌شونده/چسب‌شونده) در فرم کیس نمایش داده شود">
+                    <input type="hidden" name="requires_connection_type" value="0">
+                    <input type="checkbox" name="requires_connection_type" value="1" style="width:auto;" <?= !empty($price['requires_connection_type']) ? 'checked' : '' ?>>
+                    🔗 نیازمند انتخاب «نحوهٔ اتصال»
+                </label>
                 <label style="display:flex; align-items:center; gap:6px; font-weight:400;" title="مثل کاستوم اباتمنت کره‌ای و اروپایی">
+                    <input type="hidden" name="requires_fixture_type" value="0">
                     <input type="checkbox" name="requires_fixture_type" value="1" style="width:auto;" <?= !empty($price['requires_fixture_type']) ? 'checked' : '' ?>>
                     🔩 نیازمند انتخاب «نوع فیکسچر»
                 </label>
             </div>
             <small style="display:block; color:#525252; margin-top:6px; line-height:1.9;">
+                با تیکِ «نیازمند انتخاب نحوهٔ اتصال»، فیلد «نوع اتصال» در فرم ثبت و ویرایش کیس نمایش داده می‌شود.
                 با تیکِ «نیازمند انتخاب نوع اسکن‌بادی»، در فرم ثبت و ویرایش کیس یک فیلد اضافه باز می‌شود که از بین
                 انواع تعریف‌شده در <a href="scan_body_types.php">انواع و کتابخانه اسکن‌بادی</a> یکی انتخاب می‌شود.
                 با تیکِ «نیازمند انتخاب نوع فیکسچر» هم فیلدِ «نوع فیکسچر» باز می‌شود
@@ -142,7 +158,8 @@ panel_layout_start($editing ? 'ویرایش قیمت' : 'افزودن قیمت �
                 <?php endif; ?>
             </small>
         </div>
-        <button type="submit"><?= $editing ? 'بروزرسانی' : 'ذخیره' ?></button>
+        <button type="submit" style="order:13; align-self:end; justify-self:start; margin-top:0;"><?= $editing ? 'بروزرسانی' : 'ذخیره' ?></button>
+        </div><!-- /.price-form-grid -->
     </form>
 </div>
 <?php panel_layout_end();
