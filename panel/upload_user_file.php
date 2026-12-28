@@ -165,9 +165,15 @@ if ($compress) {
         // آپلود پوشه‌ای بدون پیشوند → «نام پوشه_شماره کیس_نام پوشه»
         $zipBase = caseFolderFilePrefix($folderName, (int) $caseId);
     }
-    $zipName = uniqueUserUploadName((int) $user['id'], $caseId, $zipBase . '.zip');
+    $zipRelPath = $folderName ?: null;
+    $zipName = uniqueUserUploadName((int) $user['id'], $caseId, $zipBase . '.zip', $zipRelPath);
     $safe = bin2hex(random_bytes(8)) . '.zip';
-    $zipPath = $uploadDir . $safe;
+    $zipPhysicalDir = caseFilePhysicalDir($zipRelPath);
+    if ($zipPhysicalDir !== '') {
+        ensure_uploads_dir('user/' . $zipPhysicalDir);
+    }
+    $zipStoredName = storeNameInFolder($zipRelPath, $safe);
+    $zipPath = $uploadDir . str_replace('/', DIRECTORY_SEPARATOR, $zipStoredName);
 
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
@@ -208,16 +214,43 @@ if ($compress) {
     }
     @chmod($zipPath, 0644);
     // rel_path ردیفِ ZIP = نام پوشه (تا در درخت به‌عنوان «فایل داخل پوشه» شمرده نشود)
-    $zipRelPath = $folderName ?: null;
     $ins = db()->prepare('INSERT INTO user_uploads (user_id, case_id, filename, original_name, rel_path, description, file_type, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
-    $ins->execute([$user['id'], $caseId, $safe, $zipName, $zipRelPath, $description, ($uploadFileType !== '' ? $uploadFileType : null), 'application/zip', $size]);
+    $ins->execute([$user['id'], $caseId, $zipStoredName, $zipName, $zipRelPath, $description, ($uploadFileType !== '' ? $uploadFileType : null), 'application/zip', $size]);
     $savedIds[] = (int) db()->lastInsertId();
 } else {
     $ins = db()->prepare('INSERT INTO user_uploads (user_id, case_id, filename, original_name, rel_path, description, file_type, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
     foreach ($files as $f) {
         $ext = strtolower(pathinfo($f['name'], PATHINFO_EXTENSION));
+
+        // ── فایل ZIP: استخراج خودکار داخل پوشه‌ای هم‌نام و حذف خودِ ZIP ──
+        if ($ext === 'zip') {
+            $zipRes = storeUserZipAsFolder(
+                (int) $user['id'],
+                $caseId,
+                $f['tmp_name'],
+                $f['name'],
+                $uploadDir,
+                ($uploadFileType !== '' ? $uploadFileType : null),
+                $description,
+                $f['rel_path'] ?? null
+            );
+            if (!empty($zipRes['extracted'])) {
+                foreach (($zipRes['ids'] ?? []) as $zid) {
+                    $savedIds[] = (int) $zid;
+                }
+                continue;
+            }
+            // اگر استخراج ناموفق بود، خودِ ZIP مثل قبل ذخیره می‌شود.
+        }
+
+        // پوشهٔ فیزیکی واقعی برای فایل‌های داخل پوشه
+        $physicalDir = caseFilePhysicalDir($f['rel_path'] ?? null);
+        if ($physicalDir !== '') {
+            ensure_uploads_dir('user/' . $physicalDir);
+        }
         $safe = bin2hex(random_bytes(8)) . '.' . $ext;
-        $dest = $uploadDir . $safe;
+        $storedName = storeNameInFolder($f['rel_path'] ?? null, $safe);
+        $dest = $uploadDir . str_replace('/', DIRECTORY_SEPARATOR, $storedName);
         if (!move_uploaded_file($f['tmp_name'], $dest)) {
             $errors[] = $f['name'];
             continue;
@@ -228,8 +261,8 @@ if ($compress) {
         if ($namingPrefix !== '') {
             $displaySrc = addCaseFilePrefix($displaySrc, $namingPrefix);
         }
-        $displayName = uniqueUserUploadName((int) $user['id'], $caseId, $displaySrc);
-        $ins->execute([$user['id'], $caseId, $safe, $displayName, ($f['rel_path'] ?? null), $description, ($uploadFileType !== '' ? $uploadFileType : null), $f['type'], $f['size']]);
+        $displayName = uniqueUserUploadName((int) $user['id'], $caseId, $displaySrc, $f['rel_path'] ?? null);
+        $ins->execute([$user['id'], $caseId, $storedName, $displayName, ($f['rel_path'] ?? null), $description, ($uploadFileType !== '' ? $uploadFileType : null), $f['type'], $f['size']]);
         $savedIds[] = (int) db()->lastInsertId();
     }
 }

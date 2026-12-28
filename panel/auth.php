@@ -793,6 +793,8 @@ function panel_layout_start($title = 'پنل مدیریت') {
                 // نوبت اسکن: کارکنان/مدیران ثبت می‌کنند و پزشکان نوبت‌های خودشان را می‌بینند
                 $navCanAppts  = function_exists('canManageScanAppointments') && canManageScanAppointments($user);
                 $navCanAppts  = $navCanAppts || (($user['role'] ?? '') === 'doctor');
+                $navCanHolidays = is_admin() || has_permission('edit_cases') || $navCanAppts;
+                $navCanDelays = is_admin() || is_designer_user($user) || has_permission('view_all_cases') || has_permission('edit_cases') || in_array($user['role'] ?? '', ['staff', 'secretary', 'technician'], true);
                 $navCanUpload = $user && in_array($user['role'] ?? '', ['doctor', 'designer', 'admin', 'branch_admin', 'clinic', 'lab', 'outsource_lab', 'customer_lab', 'partner_lab'], true);
                 $navCanInv    = has_permission('view_invoices') || has_permission('view_clinic_invoices') || has_permission('view_own_invoices') || is_admin();
                 $navCanPay    = has_permission('view_own_payments') || has_permission('view_clinic_payments') || has_permission('view_payments') || is_admin();
@@ -807,8 +809,10 @@ function panel_layout_start($title = 'پنل مدیریت') {
                         <button type="button" class="nav-group-toggle" onclick="toggleNavGroup(this)">کیس‌ها <span class="caret">▼</span></button>
                         <div class="nav-group-menu">
                             <a href="cases.php">کیس‌ها</a>
+                            <?php if (!empty($navCanDelays)): ?><a href="design_delays.php">⏱ تأخیر طراحی</a><?php endif; ?>
                             <a href="aligner_cases.php">🦷 کیس‌های الاینر</a>
                             <?php if (!empty($navCanAppts)): ?><a href="scan_appointments.php">🗓 نوبت اسکن</a><?php endif; ?>
+                            <?php if (!empty($navCanHolidays)): ?><a href="holidays.php">🗓 روزهای تعطیل</a><?php endif; ?>
                             <?php if ($navIsAdmin): ?><a href="case_expenses.php">کیس‌های مخارج</a><?php endif; ?>
                         </div>
                     </div>

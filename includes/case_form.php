@@ -70,6 +70,46 @@ if (!function_exists('renderCaseForm')) {
         // نگاشتِ شناسه‌ها (اختیاری): برای سازگاری با JS صفحهٔ مشاهدهٔ کیس که با ec-* کار می‌کند.
         $idMap             = is_array($ctx['id_map'] ?? null) ? $ctx['id_map'] : [];
 
+        // ── کتابخانهٔ فایل‌های آپلودشده به سایت (برای الصاق در فرمِ ایجاد کیس) ──
+        $libraryUploads    = is_array($ctx['libraryUploads'] ?? null) ? $ctx['libraryUploads'] : [];
+        $libFolders        = [];
+        $libFiles          = [];
+        foreach ($libraryUploads as $lu) {
+            $luId = (int) ($lu['id'] ?? 0);
+            if ($luId <= 0) continue;
+            $relRaw = trim((string) ($lu['rel_path'] ?? ''));
+            $rp = ($relRaw !== '' && function_exists('relPathRoot')) ? relPathRoot($relRaw) : null;
+            $isFolderRow = $rp && ($rp['rest'] !== '' || pathinfo($rp['root'], PATHINFO_EXTENSION) === '');
+            $desc = trim((string) ($lu['description'] ?? ''));
+            $luUserId   = (int) ($lu['user_id'] ?? 0);
+            $luUploader = trim((string) ($lu['uploader_name'] ?? ''));
+            if ($isFolderRow) {
+                $rootName = (string) $rp['root'];
+                $fKey = $luUserId . '|' . $rootName;
+                if (!isset($libFolders[$fKey])) {
+                    $libFolders[$fKey] = [
+                        'key'      => $fKey,
+                        'name'     => $rootName,
+                        'user_id'  => $luUserId,
+                        'uploader' => $luUploader,
+                        'count'    => 0,
+                        'desc'     => '',
+                    ];
+                }
+                $libFolders[$fKey]['count']++;
+                if ($libFolders[$fKey]['desc'] === '' && $desc !== '') {
+                    $libFolders[$fKey]['desc'] = $desc;
+                }
+            }
+            $libFiles[] = [
+                'id'       => $luId,
+                'name'     => (string) ($lu['original_name'] ?? ''),
+                'rel_path' => $relRaw,
+                'desc'     => $desc,
+                'uploader' => $luUploader,
+            ];
+        }
+
         // ── کمک‌تابع‌های مقداردهی ──
         $has = static function (string $key) use ($values): bool {
             return array_key_exists($key, $values);
@@ -132,6 +172,14 @@ if (!function_exists('renderCaseForm')) {
                 .cf-file-path{ direction:ltr; text-align:left; color:#0e7490; font-size:.72rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:46%; flex:0 1 auto; }
                 .cf-file-main{ display:flex; flex-direction:column; gap:1px; flex:1; min-width:0; }
                 .cf-folder-badge{ background:#cffafe; color:#155e75; border-radius:5px; padding:0 5px; font-size:.72rem; white-space:nowrap; }
+                /* ── مودالِ انتخاب فایل/پوشه از کتابخانهٔ آپلودها ── */
+                .cf-lib-modal{ position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,.45); z-index:10050; }
+                .cf-lib-modal__box{ background:#fff; border-radius:10px; width:720px; max-width:96%; max-height:92vh; overflow:auto; padding:16px; box-shadow:0 10px 30px rgba(0,0,0,.3); }
+                .cf-lib-row{ display:flex; align-items:flex-start; gap:8px; padding:6px 8px; border-bottom:1px solid #f1f5f9; cursor:pointer; font-size:.86rem; }
+                .cf-lib-row:hover{ background:#f8fafc; }
+                .cf-lib-row input{ width:auto; margin-top:4px; }
+                .cf-lib-chip{ display:inline-flex; align-items:center; gap:6px; background:#ede9fe; color:#5b21b6; border-radius:999px; padding:2px 10px; font-size:.78rem; }
+                .cf-lib-chip button{ border:none; background:none; color:#991b1b; cursor:pointer; font-size:.85rem; padding:0; }
             </style>
             <div id="case-form-error" role="alert" aria-live="polite"></div>
             <input type="hidden" name="id" id="case-id"<?= $valAttr('id') ?>>
@@ -441,7 +489,176 @@ if (!function_exists('renderCaseForm')) {
                         <b>matrix4، dentalProject، iftScan، constructionInfo، DCM، DICOM</b> (فایل دستگاهٔ اسکن) ·
                         <b>JPG، JPEG، PNG، GIF، WEBP، BMP</b> (تصویر) ·
                         <b>RAR، ZIP</b> (بایگانی) · <b>PDF</b> · <b>TXT، XML، JSON، HTML</b>
+                        <br>
+                        <b>فایل ZIP:</b> پس از آپلود به‌صورت خودکار داخل پوشه‌ای هم‌نام باز می‌شود و خودِ فایل ZIP حذف می‌شود.
                     </div>
+                    <?php if (!$isEdit): ?>
+                    <?php // ── الصاق فایل/پوشه از بین فایل‌های آپلودشده به سایت (کتابخانه) ── ?>
+                    <div class="form-group" style="grid-column:1/-1; margin-top:10px; border:1px dashed #c4b5fd; border-radius:8px; padding:10px; background:#faf5ff;">
+                        <label style="margin:0 0 4px;">📎 الصاق فایل/پوشه از فایل‌های آپلودشدهٔ سایت <small style="color:#64748b; font-weight:400;">(اختیاری)</small></label>
+                        <?php if (empty($libFiles)): ?>
+                            <small style="display:block; color:#64748b; line-height:1.8;">
+                                هنوز فایلی در بخش <a href="uploads.php" target="_blank">آپلود فایل</a> آپلود نکرده‌اید.
+                                پس از آپلود، پوشه‌ها و فایل‌ها این‌جا برای الصاق به کیس نمایش داده می‌شوند.
+                            </small>
+                        <?php else: ?>
+                            <small style="display:block; color:#64748b; line-height:1.8;">
+                                می‌توانید یک یا چند پوشه یا فایل از فایل‌های آپلودشده به سایت را انتخاب کنید تا پس از ذخیرهٔ کیس به آن الصاق شوند
+                                (فایل اصلی در کتابخانه باقی می‌ماند).
+                            </small>
+                            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px;">
+                                <button type="button" id="cf-lib-pick-btn" class="btn" style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd;">📎 انتخاب پوشه/فایل از کتابخانه</button>
+                                <span id="cf-lib-summary" style="font-size:.8rem; color:#5b21b6;"></span>
+                            </div>
+                            <div id="cf-lib-picked" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;"></div>
+                            <div id="cf-lib-hidden"></div>
+
+                            <div id="cf-lib-modal" class="cf-lib-modal" style="display:none;">
+                                <div class="cf-lib-modal__box">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                                        <h4 style="margin:0;">📎 انتخاب از فایل‌های آپلودشدهٔ سایت</h4>
+                                        <button type="button" id="cf-lib-close" class="btn" style="background:#E5E7EB; color:#0F172A; padding:4px 12px;">✕</button>
+                                    </div>
+                                    <input type="text" id="cf-lib-search" placeholder="جست‌وجو در نام پوشه/فایل…" style="width:100%; margin:10px 0; padding:7px 10px; border:1px solid #d1d5db; border-radius:6px;">
+                                    <div id="cf-lib-list" style="max-height:50vh; overflow:auto; border:1px solid #e5e7eb; border-radius:8px; padding:6px;"></div>
+                                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+                                        <button type="button" id="cf-lib-done" class="btn" style="background:#7c3aed; color:#fff;">تأیید انتخاب</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <script type="application/json" id="cf-lib-data"><?= json_encode(['folders' => array_values($libFolders), 'files' => $libFiles], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+                            <script>
+                            (function(){
+                                var dataEl = document.getElementById('cf-lib-data');
+                                var modal = document.getElementById('cf-lib-modal');
+                                if (!dataEl || !modal) return;
+                                var data = {};
+                                try { data = JSON.parse(dataEl.textContent || '{}'); } catch (e) { data = {}; }
+                                var folders = data.folders || [];
+                                var files = data.files || [];
+                                var selFolders = {};
+                                var selFiles = {};
+                                var listEl = document.getElementById('cf-lib-list');
+                                var searchEl = document.getElementById('cf-lib-search');
+                                var hiddenEl = document.getElementById('cf-lib-hidden');
+                                var pickedEl = document.getElementById('cf-lib-picked');
+                                var summaryEl = document.getElementById('cf-lib-summary');
+                                function fa(n){ return String(n).replace(/\d/g, function(d){ return '۰۱۲۳۴۵۶۷۸۹'[+d]; }); }
+                                function rebuildHidden(){
+                                    if (hiddenEl) {
+                                        hiddenEl.innerHTML = '';
+                                        Object.keys(selFiles).forEach(function(id){
+                                            var inp = document.createElement('input');
+                                            inp.type = 'hidden'; inp.name = 'attach_uploads[]'; inp.value = id;
+                                            hiddenEl.appendChild(inp);
+                                        });
+                                        Object.keys(selFolders).forEach(function(name){
+                                            var inp = document.createElement('input');
+                                            inp.type = 'hidden'; inp.name = 'attach_folders[]'; inp.value = name;
+                                            hiddenEl.appendChild(inp);
+                                        });
+                                    }
+                                    if (pickedEl) {
+                                        pickedEl.innerHTML = '';
+                                        Object.keys(selFolders).forEach(function(key){
+                                            var label = selFolders[key];
+                                            var chip = document.createElement('span'); chip.className = 'cf-lib-chip';
+                                            chip.appendChild(document.createTextNode('📁 ' + label));
+                                            var rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '✕'; rm.title = 'حذف از انتخاب';
+                                            rm.addEventListener('click', function(){ delete selFolders[key]; rebuildHidden(); renderList(); });
+                                            chip.appendChild(rm); pickedEl.appendChild(chip);
+                                        });
+                                        Object.keys(selFiles).forEach(function(id){
+                                            var chip = document.createElement('span'); chip.className = 'cf-lib-chip';
+                                            chip.appendChild(document.createTextNode('📄 ' + selFiles[id]));
+                                            var rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '✕'; rm.title = 'حذف از انتخاب';
+                                            rm.addEventListener('click', function(){ delete selFiles[id]; rebuildHidden(); renderList(); });
+                                            chip.appendChild(rm); pickedEl.appendChild(chip);
+                                        });
+                                    }
+                                    if (summaryEl) {
+                                        var nF = Object.keys(selFolders).length, nI = Object.keys(selFiles).length;
+                                        summaryEl.textContent = (nF || nI) ? (fa(nF) + ' پوشه و ' + fa(nI) + ' فایل انتخاب شد') : '';
+                                    }
+                                }
+                                function renderList(){
+                                    if (!listEl) return;
+                                    var q = ((searchEl && searchEl.value) || '').trim().toLowerCase();
+                                    listEl.innerHTML = '';
+                                    var shownFolders = folders.filter(function(f){
+                                        if (!q) return true;
+                                        return String(f.name).toLowerCase().indexOf(q) !== -1 || String(f.uploader || '').toLowerCase().indexOf(q) !== -1;
+                                    });
+                                    var shownFiles = files.filter(function(f){
+                                        if (!q) return true;
+                                        return String(f.name).toLowerCase().indexOf(q) !== -1 || String(f.rel_path || '').toLowerCase().indexOf(q) !== -1;
+                                    });
+                                    if (shownFolders.length) {
+                                        var h = document.createElement('div');
+                                        h.style.cssText = 'font-size:.78rem; font-weight:700; color:#5b21b6; margin:6px 4px 2px;';
+                                        h.textContent = '📁 پوشه‌ها';
+                                        listEl.appendChild(h);
+                                        shownFolders.forEach(function(f){
+                                            var fKey = String(f.key || ((f.user_id || 0) + '|' + f.name));
+                                            var fLabel = f.uploader ? (f.name + ' — ' + f.uploader) : f.name;
+                                            var row = document.createElement('label'); row.className = 'cf-lib-row';
+                                            var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!selFolders[fKey];
+                                            cb.addEventListener('change', function(){ if (cb.checked) selFolders[fKey] = fLabel; else delete selFolders[fKey]; rebuildHidden(); });
+                                            var box = document.createElement('span'); box.style.cssText = 'flex:1; min-width:0;';
+                                            var nm = document.createElement('span'); nm.style.cssText = 'font-weight:600; direction:ltr; display:inline-block; text-align:left;'; nm.textContent = '📁 ' + fLabel;
+                                            var meta = document.createElement('span'); meta.style.cssText = 'color:#64748b; font-size:.76rem; margin-inline-start:8px;'; meta.textContent = fa(f.count || 0) + ' فایل';
+                                            box.appendChild(nm); box.appendChild(meta);
+                                            if (f.desc) { var d = document.createElement('div'); d.style.cssText = 'font-size:.76rem; color:#374151; white-space:pre-wrap; margin-top:2px;'; d.textContent = '📝 ' + f.desc; box.appendChild(d); }
+                                            row.appendChild(cb); row.appendChild(box); listEl.appendChild(row);
+                                        });
+                                    }
+                                    if (shownFiles.length) {
+                                        var h2 = document.createElement('div');
+                                        h2.style.cssText = 'font-size:.78rem; font-weight:700; color:#0369a1; margin:10px 4px 2px;';
+                                        h2.textContent = '📄 فایل‌ها';
+                                        listEl.appendChild(h2);
+                                        shownFiles.forEach(function(f){
+                                            var row = document.createElement('label'); row.className = 'cf-lib-row';
+                                            var id = String(f.id);
+                                            var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!selFiles[id];
+                                            cb.addEventListener('change', function(){ if (cb.checked) selFiles[id] = f.name; else delete selFiles[id]; rebuildHidden(); });
+                                            var box = document.createElement('span'); box.style.cssText = 'flex:1; min-width:0;';
+                                            var nm = document.createElement('div'); nm.style.cssText = 'font-weight:600; direction:ltr; text-align:left; word-break:break-all;'; nm.textContent = f.name;
+                                            box.appendChild(nm);
+                                            if (f.rel_path) { var p = document.createElement('div'); p.style.cssText = 'font-size:.74rem; color:#0e7490; direction:ltr; text-align:left;'; p.textContent = '📂 ' + f.rel_path; box.appendChild(p); }
+                                            if (f.desc) { var d2 = document.createElement('div'); d2.style.cssText = 'font-size:.76rem; color:#374151; white-space:pre-wrap; margin-top:2px;'; d2.textContent = '📝 ' + f.desc; box.appendChild(d2); }
+                                            row.appendChild(cb); row.appendChild(box); listEl.appendChild(row);
+                                        });
+                                    }
+                                    if (!shownFolders.length && !shownFiles.length) {
+                                        var e = document.createElement('div'); e.style.cssText = 'padding:16px; color:#64748b; text-align:center;'; e.textContent = 'موردی پیدا نشد.';
+                                        listEl.appendChild(e);
+                                    }
+                                }
+                                var pickBtn = document.getElementById('cf-lib-pick-btn');
+                                if (pickBtn) pickBtn.addEventListener('click', function(){ modal.style.display = 'flex'; renderList(); });
+                                var closeBtn = document.getElementById('cf-lib-close');
+                                if (closeBtn) closeBtn.addEventListener('click', function(){ modal.style.display = 'none'; rebuildHidden(); });
+                                var doneBtn = document.getElementById('cf-lib-done');
+                                if (doneBtn) doneBtn.addEventListener('click', function(){ modal.style.display = 'none'; rebuildHidden(); });
+                                modal.addEventListener('click', function(e){ if (e.target === modal) { modal.style.display = 'none'; rebuildHidden(); } });
+                                if (searchEl) searchEl.addEventListener('input', renderList);
+                                if (searchEl) searchEl.addEventListener('keydown', function(e){ if (e.key === 'Enter') { e.preventDefault(); renderList(); } });
+                                window.CaseLibAttach = {
+                                    reset: function(){
+                                        selFolders = {}; selFiles = {};
+                                        if (searchEl) searchEl.value = '';
+                                        rebuildHidden();
+                                        if (modal) modal.style.display = 'none';
+                                    }
+                                };
+                                rebuildHidden();
+                            })();
+                            </script>
+                        <?php endif; ?>
+                    </div>
+                    <?php endif; ?>
                     <div id="case-files-progress" style="display:none; margin-top:10px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; font-size:.82rem; color:#333; margin-bottom:4px;">
                             <span id="cf-progress-label">در حال آپلود...</span>
@@ -573,6 +790,31 @@ if (!function_exists('caseFormContextForCurrentUser')) {
             $csrf = $_SESSION['_csrf_token'];
         }
 
+        // ── کتابخانهٔ فایل‌های آپلودشده به سایت (برای الصاق در فرمِ ایجاد کیس) ──
+        // مدیر (شامل مدیر شعبه) همهٔ آپلودها را می‌بیند؛ بقیه فقط فایل‌های خودشان.
+        $libraryUploads = [];
+        if (function_exists('db') && !empty($user['id'])) {
+            try {
+                $adminLibView = function_exists('is_admin') && is_admin();
+                if ($adminLibView) {
+                    $stLib = db()->query(
+                        'SELECT u.id, u.original_name, u.rel_path, u.description, u.created_at, u.user_id, uu.full_name AS uploader_name
+                         FROM user_uploads u LEFT JOIN users uu ON uu.id = u.user_id
+                         ORDER BY u.created_at DESC, u.id DESC'
+                    );
+                } else {
+                    $stLib = db()->prepare(
+                        'SELECT u.id, u.original_name, u.rel_path, u.description, u.created_at, u.user_id
+                         FROM user_uploads u WHERE u.user_id = ? ORDER BY u.created_at DESC, u.id DESC'
+                    );
+                    $stLib->execute([(int) $user['id']]);
+                }
+                $libraryUploads = $stLib->fetchAll();
+            } catch (\Throwable $e) {
+                $libraryUploads = [];
+            }
+        }
+
         $ctx = [
             'mode'              => 'create',
             'csrf_token'        => $csrf,
@@ -596,6 +838,7 @@ if (!function_exists('caseFormContextForCurrentUser')) {
             'showFiles'         => true,
             'showSubcaseButton' => false,
             'values'            => [],
+            'libraryUploads'    => $libraryUploads,
         ];
 
         return array_replace($ctx, $overrides);

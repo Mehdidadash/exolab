@@ -156,6 +156,12 @@ $ALREADY_CHECKS = [
     '079_cast_request_and_default_designers.sql' => "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='users' AND COLUMN_NAME='default_designer_id'",
     // 080: مجوزِ «تغییر وضعیت گروهی» برای نقش طراح
     '080_designer_batch_status_permission.sql' => "SELECT 1 FROM roles WHERE name='designer' AND permissions LIKE '%batch_update_status%'",
+    // 100: چرخه‌های ریست تایمر طراحی + پوشش طراحی خانوادهٔ کیس (ستون علامت + جدول‌ها)
+    '100_design_timer_and_family_coverage.sql' => "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='cases' AND COLUMN_NAME='design_covers_family'",
+    // 101: توقف تایمر طراحی + ساعت مهلت قابل ویرایش
+    '101_design_timer_stop_and_hours.sql' => "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='cases' AND COLUMN_NAME='design_timer_stopped_at'",
+    // 102: صفر کردن تأخیر طراحی توسط مدیر
+    '102_design_delay_waiver.sql' => "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME='cases' AND COLUMN_NAME='design_delay_waived_at'",
 ];
 
 $count = 0;

@@ -72,6 +72,11 @@ function db() {
             ensureBranchReceivableCharset($pdo);
             ensureDesignerHierarchyColumns($pdo);
             ensureFileAccessGrantsTable($pdo);
+            ensureCaseHolidaysTable($pdo);
+            ensureDesignTimerAndCoverageTables($pdo);
+            ensureCasesDesignCoversFamilyColumn($pdo);
+            ensureCasesDesignTimerStopColumns($pdo);
+            ensureCasesDesignDelayWaiverColumns($pdo);
         } catch (Throwable $e) {}
     }
     return $pdo;
@@ -784,10 +789,23 @@ function ensureUserUploadsRelPathColumn($pdo) {
  * If another file with the same name is already attached to the case,
  * append "_YYYYMMDD" before the extension (and a counter if still taken).
  */
-function uniqueCaseFileName(int $caseId, string $originalName): string {
-    $used = db()->prepare('SELECT original_name FROM case_files WHERE case_id = ?');
+function uniqueCaseFileName(int $caseId, string $originalName, ?string $relPath = null): string {
+    $scopeOf = static function (?string $rel): string {
+        if (function_exists('caseFileFolderScope')) return caseFileFolderScope($rel);
+        $r = trim(str_replace('\\', '/', (string) $rel), '/');
+        if ($r === '') return '';
+        if (strpos($r, '/') !== false) { $d = dirname($r); return ($d === '.' || $d === '/') ? '' : trim($d, '/'); }
+        return $r;
+    };
+    $myScope = $scopeOf($relPath);
+    $used = db()->prepare('SELECT original_name, rel_path FROM case_files WHERE case_id = ?');
     $used->execute([$caseId]);
-    $existing = array_map('strval', $used->fetchAll(PDO::FETCH_COLUMN));
+    $existing = [];
+    foreach ($used->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if ($scopeOf((string) ($row['rel_path'] ?? '')) === $myScope) {
+            $existing[] = (string) ($row['original_name'] ?? '');
+        }
+    }
     if (!in_array($originalName, $existing, true)) {
         return $originalName;
     }
@@ -806,15 +824,28 @@ function uniqueCaseFileName(int $caseId, string $originalName): string {
 /**
  * Same as uniqueCaseFileName but for standalone user uploads (uploader-scoped).
  */
-function uniqueUserUploadName(int $userId, ?int $caseId, string $originalName): string {
+function uniqueUserUploadName(int $userId, ?int $caseId, string $originalName, ?string $relPath = null): string {
+    $scopeOf = static function (?string $rel): string {
+        if (function_exists('caseFileFolderScope')) return caseFileFolderScope($rel);
+        $r = trim(str_replace('\\', '/', (string) $rel), '/');
+        if ($r === '') return '';
+        if (strpos($r, '/') !== false) { $d = dirname($r); return ($d === '.' || $d === '/') ? '' : trim($d, '/'); }
+        return $r;
+    };
+    $myScope = $scopeOf($relPath);
     if ($caseId) {
-        $used = db()->prepare('SELECT original_name FROM user_uploads WHERE case_id = ?');
+        $used = db()->prepare('SELECT original_name, rel_path FROM user_uploads WHERE case_id = ?');
         $used->execute([$caseId]);
     } else {
-        $used = db()->prepare('SELECT original_name FROM user_uploads WHERE user_id = ? AND case_id IS NULL');
+        $used = db()->prepare('SELECT original_name, rel_path FROM user_uploads WHERE user_id = ? AND case_id IS NULL');
         $used->execute([$userId]);
     }
-    $existing = array_map('strval', $used->fetchAll(PDO::FETCH_COLUMN));
+    $existing = [];
+    foreach ($used->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if ($scopeOf((string) ($row['rel_path'] ?? '')) === $myScope) {
+            $existing[] = (string) ($row['original_name'] ?? '');
+        }
+    }
     if (!in_array($originalName, $existing, true)) {
         return $originalName;
     }
@@ -870,6 +901,78 @@ function unlinkUserUploadFromCase(int $uploadId, int $caseId): void {
     $pdo = db();
     $pdo->prepare('DELETE FROM user_upload_case_links WHERE upload_id = ? AND case_id = ?')->execute([(int) $uploadId, (int) $caseId]);
     $pdo->prepare('UPDATE user_uploads SET case_id = NULL WHERE id = ? AND case_id = ?')->execute([(int) $uploadId, (int) $caseId]);
+}
+
+/**
+ * الصاقِ فایل‌ها/پوشه‌های کتابخانه (user_uploads) که کاربر در فرمِ کیس انتخاب کرده
+ * (attach_uploads[] = شناسهٔ فایل‌ها، attach_folders[] = نامِ پوشه‌ها).
+ * دسترسی: مدیر (شامل مدیر شعبه) همه؛ بقیه فقط فایل‌های خودشان.
+ *
+ * @return int تعداد فایل‌های الصاق‌شده
+ */
+function attachLibraryUploadsToCaseFromRequest(int $caseId, array $user, $fileIds, $folders): int {
+    if ($caseId <= 0) return 0;
+    $isAdmin = function_exists('is_admin') && is_admin();
+    $uid = (int) ($user['id'] ?? 0);
+    $linked = [];
+
+    if (!is_array($fileIds)) $fileIds = $fileIds !== null && $fileIds !== '' ? [$fileIds] : [];
+    foreach ($fileIds as $fidRaw) {
+        $fid = (int) $fidRaw;
+        if ($fid <= 0 || isset($linked[$fid])) continue;
+        try {
+            $st = db()->prepare('SELECT id, user_id FROM user_uploads WHERE id = ? LIMIT 1');
+            $st->execute([$fid]);
+            $row = $st->fetch();
+        } catch (\Throwable $e) {
+            $row = null;
+        }
+        if (!$row) continue;
+        if (!$isAdmin && (int) $row['user_id'] !== $uid) continue;
+        if (function_exists('canSeeDesignerFile') && !canSeeDesignerFile('user_upload', $fid, (int) $row['user_id'], $user)) continue;
+        linkUserUploadToCase($fid, $caseId);
+        $linked[$fid] = true;
+    }
+
+    if (!is_array($folders)) $folders = $folders !== null && $folders !== '' ? [$folders] : [];
+    foreach ($folders as $folderRaw) {
+        if (!is_string($folderRaw) || trim($folderRaw) === '') continue;
+        // قالب انتخاب‌شده در فرم: «userId|folderName» (برای تفکیک پوشهٔ هم‌نامِ آپلودکنندگان)
+        $scopeFolderUser = 0;
+        if (preg_match('/^(\d+)\|(.+)$/s', $folderRaw, $mf)) {
+            $scopeFolderUser = (int) $mf[1];
+            $folderRaw = $mf[2];
+        }
+        $folder = sanitizeRelPath($folderRaw);
+        if ($folder === null) continue;
+        $root = relPathRoot($folder)['root'] ?? null;
+        if ($root === null || $root === '') continue;
+        try {
+            $sql = 'SELECT id, user_id FROM user_uploads WHERE (rel_path = ? OR rel_path LIKE ?)';
+            $params = [$root, $root . '/%'];
+            if (!$isAdmin) {
+                $sql .= ' AND user_id = ?';
+                $params[] = $uid;
+            } elseif ($scopeFolderUser > 0) {
+                $sql .= ' AND user_id = ?';
+                $params[] = $scopeFolderUser;
+            }
+            $st = db()->prepare($sql);
+            $st->execute($params);
+            $rows = $st->fetchAll();
+        } catch (\Throwable $e) {
+            $rows = [];
+        }
+        foreach ($rows as $r) {
+            $fid = (int) $r['id'];
+            if (isset($linked[$fid])) continue;
+            if (!$isAdmin && (int) $r['user_id'] !== $uid) continue;
+            if (function_exists('canSeeDesignerFile') && !canSeeDesignerFile('user_upload', $fid, (int) $r['user_id'], $user)) continue;
+            linkUserUploadToCase($fid, $caseId);
+            $linked[$fid] = true;
+        }
+    }
+    return count($linked);
 }
 
 /**
@@ -1158,6 +1261,804 @@ function ensureSitePricesDefaultDesignerColumn($pdo) {
 }
 
 // =====================================================
+// روزهای تعطیل + کنترل زمان طراحی (۴۸/۷۲ ساعته با پنجرهٔ ۷ تا ۱۶)
+// =====================================================
+/** جدولِ روزهای تعطیل (تاریخ میلادی؛ برای نمایش شمسی تبدیل می‌شود). */
+function ensureCaseHolidaysTable($pdo) {
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS case_holidays (
+            id INT NOT NULL AUTO_INCREMENT,
+            holiday_date DATE NOT NULL,
+            title VARCHAR(255) NULL,
+            source VARCHAR(60) NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_case_holiday_date (holiday_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    } catch (Throwable $e) {}
+}
+
+/** جدول‌های «چرخه‌های ریست تایمر طراحی» و «پوشش طراحی کیس‌های اصلی/زیرمجموعه». */
+function ensureDesignTimerAndCoverageTables($pdo) {
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS case_design_timer_resets (
+            id INT NOT NULL AUTO_INCREMENT,
+            case_id INT NOT NULL,
+            started_at DATETIME NOT NULL,
+            hours_override SMALLINT NULL,
+            note VARCHAR(255) NULL,
+            created_by INT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_cdtr_case_time (case_id, started_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        try { $pdo->exec("ALTER TABLE case_design_timer_resets ADD COLUMN IF NOT EXISTS hours_override SMALLINT NULL"); } catch (Throwable $e2) {}
+    } catch (Throwable $e) {}
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS case_design_coverages (
+            id INT NOT NULL AUTO_INCREMENT,
+            case_id INT NOT NULL,
+            source_case_id INT NOT NULL,
+            design_file_id INT NULL,
+            uploaded_at DATETIME NOT NULL,
+            created_by INT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_cdc_case_file (case_id, design_file_id),
+            KEY idx_cdc_case_time (case_id, uploaded_at),
+            KEY idx_cdc_source (source_case_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    } catch (Throwable $e) {}
+}
+
+/** ستونِ «تیک پوشش طراحی کیس اصلی/زیرمجموعه» در جدول کیس‌ها. */
+function ensureCasesDesignCoversFamilyColumn($pdo) {
+    try {
+        $st = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'cases' AND COLUMN_NAME = 'design_covers_family'");
+        $st->execute([DB_NAME]);
+        $row = $st->fetch();
+        if (empty($row) || (int) $row['cnt'] === 0) {
+            $pdo->exec("ALTER TABLE cases ADD COLUMN design_covers_family TINYINT(1) NOT NULL DEFAULT 0");
+        }
+    } catch (Throwable $e) {}
+}
+
+/** ستون‌های «توقف تایمر طراحی» (برای کارمندان/لابراتوار) در جدول کیس‌ها. */
+function ensureCasesDesignTimerStopColumns($pdo) {
+    $cols = [
+        'design_timer_stopped_at'   => "DATETIME NULL",
+        'design_timer_stop_reason'  => "VARCHAR(30) NULL",
+        'design_timer_stop_note'    => "VARCHAR(255) NULL",
+        'design_timer_stopped_by'   => "INT NULL",
+    ];
+    foreach ($cols as $col => $def) {
+        try {
+            $st = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'cases' AND COLUMN_NAME = ?");
+            $st->execute([DB_NAME, $col]);
+            $row = $st->fetch();
+            if (empty($row) || (int) $row['cnt'] === 0) {
+                $pdo->exec("ALTER TABLE cases ADD COLUMN {$col} {$def}");
+            }
+        } catch (Throwable $e) {}
+    }
+}
+
+/** ستون‌های «صفر کردن تأخیر طراحی» توسط مدیر شعبه/ادمین. */
+function ensureCasesDesignDelayWaiverColumns($pdo) {
+    $cols = [
+        'design_delay_waived_at'   => "DATETIME NULL",
+        'design_delay_waived_by'   => "INT NULL",
+        'design_delay_waived_note' => "VARCHAR(255) NULL",
+    ];
+    foreach ($cols as $col => $def) {
+        try {
+            $st = $pdo->prepare("SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'cases' AND COLUMN_NAME = ?");
+            $st->execute([DB_NAME, $col]);
+            $row = $st->fetch();
+            if (empty($row) || (int) $row['cnt'] === 0) {
+                $pdo->exec("ALTER TABLE cases ADD COLUMN {$col} {$def}");
+            }
+        } catch (Throwable $e) {}
+    }
+}
+
+/** دلایل توقف تایمر طراحی ← برچسب/رنگ. */
+function designTimerStopReasons(): array {
+    return [
+        'designed'  => ['label' => 'طراحی انجام شده', 'icon' => '🎨', 'color' => '#166534', 'bg' => '#dcfce7', 'border' => '#bbf7d0'],
+        'delivered' => ['label' => 'تحویل شده', 'icon' => '📦', 'color' => '#075985', 'bg' => '#e0f2fe', 'border' => '#bae6fd'],
+        'canceled'  => ['label' => 'لغو شده', 'icon' => '🚫', 'color' => '#991b1b', 'bg' => '#fee2e2', 'border' => '#fecaca'],
+        'other'     => ['label' => 'سایر', 'icon' => '⏹', 'color' => '#334155', 'bg' => '#f1f5f9', 'border' => '#cbd5e1'],
+    ];
+}
+
+/** مجموعهٔ تاریخ‌های تعطیل (میلادی Y-m-d) برای محاسبهٔ مهلت طراحی. */
+function getCaseHolidaySet(bool $refresh = false): array {
+    static $set = null;
+    if ($set !== null && !$refresh) return $set;
+    $set = [];
+    try {
+        foreach (db()->query('SELECT holiday_date FROM case_holidays')->fetchAll(PDO::FETCH_COLUMN) as $d) {
+            $d = substr(trim((string) $d), 0, 10);
+            if ($d !== '') $set[$d] = true;
+        }
+    } catch (Throwable $e) {
+        $set = [];
+    }
+    return $set;
+}
+
+/**
+ * درون‌ریزی روزهای تعطیل از JSON (ساختار IranHollidaysJSON: {data:[{date/shamsiDate, isHoliday, holidayDesription}]}).
+ * فقط ردیف‌های isHoliday=true ذخیره می‌شوند؛ تاریخ شمسی به میلادی تبدیل می‌شود.
+ * @return array{ok:bool,error:string,total:int,holidays:int,saved:int}
+ */
+function importCaseHolidaysFromJson(string $json, string $source = 'import'): array {
+    $out = ['ok' => false, 'error' => '', 'total' => 0, 'holidays' => 0, 'saved' => 0];
+    $decoded = json_decode($json, true);
+    if (!is_array($decoded)) {
+        $out['error'] = 'invalid_json';
+        return $out;
+    }
+    $items = $decoded['data'] ?? $decoded;
+    if (!is_array($items)) {
+        $out['error'] = 'invalid_json';
+        return $out;
+    }
+    $existing = [];
+    try {
+        foreach (db()->query('SELECT holiday_date FROM case_holidays')->fetchAll(PDO::FETCH_COLUMN) as $d) {
+            $existing[substr((string) $d, 0, 10)] = true;
+        }
+    } catch (Throwable $e) {
+        $out['error'] = 'db_error';
+        return $out;
+    }
+    try {
+        $ins = db()->prepare(
+            'INSERT INTO case_holidays (holiday_date, title, source) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE title = VALUES(title), source = VALUES(source)'
+        );
+    } catch (Throwable $e) {
+        $out['error'] = 'db_error';
+        return $out;
+    }
+    foreach ($items as $it) {
+        if (!is_array($it)) continue;
+        $out['total']++;
+        if (array_key_exists('isHoliday', $it) && empty($it['isHoliday'])) continue;
+        $rawDate = trim((string) ($it['shamsiDate'] ?? ($it['date'] ?? '')));
+        if ($rawDate === '') continue;
+        $g = '';
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawDate)) {
+            $g = $rawDate;
+        } else {
+            $g = (string) parseJalaliToGregorian($rawDate);
+        }
+        if ($g === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $g)) continue;
+        $title = trim((string) ($it['holidayDesription'] ?? ($it['holidayDescription'] ?? ($it['title'] ?? ''))));
+        if (mb_strlen($title) > 255) $title = mb_substr($title, 0, 255);
+        try {
+            $ins->execute([$g, ($title !== '' ? $title : null), mb_substr($source, 0, 60)]);
+            $out['holidays']++;
+            if (empty($existing[$g])) $out['saved']++;
+        } catch (Throwable $e) {
+            // از این ردیف عبور کن
+        }
+    }
+    $out['ok'] = true;
+    return $out;
+}
+
+/** تبدیل ورودی تاریخ (شمسی یا میلادی) به Y-m-d میلادی؛ '' اگر نامعتبر باشد. */
+function normalizeHolidayInputDate(string $raw): string {
+    $raw = trim($raw);
+    if ($raw === '') return '';
+    $raw = function_exists('normalizePersianDigits') ? normalizePersianDigits($raw) : $raw;
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw)) return $raw;
+    $g = (string) parseJalaliToGregorian($raw);
+    if ($g === '') $g = (string) parseDateInput($raw);
+    return preg_match('/^\d{4}-\d{2}-\d{2}$/', $g) ? $g : '';
+}
+
+/** آیا این روز (میلادی) تعطیل رسمی یا جمعه است؟ */
+function isCaseHolidayDate(string $ymd, ?array $holidaySet = null): bool {
+    $ymd = substr(trim($ymd), 0, 10);
+    if ($ymd === '') return false;
+    if ($holidaySet === null) $holidaySet = getCaseHolidaySet();
+    try {
+        if ((int) (new DateTimeImmutable($ymd))->format('N') === 5) return true; // جمعه
+    } catch (Throwable $e) {}
+    return isset($holidaySet[$ymd]);
+}
+
+/**
+ * مهلت طراحی برای یک فایل خام: بر اساس تعداد واحد (≤۱۰ = ۴۸ ساعت، >۱۰ = ۷۲ ساعت)
+ * و پنجرهٔ کاری ۷ صبح تا ۱۶، با منتقل‌کردن شروع به نزدیک‌ترین بازهٔ کاری و
+ * حساب‌نکردن روزهای جمعه/تعطیل.
+ *
+ * @return array|null اطلاعات محاسبه‌شده یا null اگر زمان خام نداشته باشیم.
+ */
+function designDeadlineForRawUpload(string $rawUploadAt, int $units, ?string $designUploadedAt = null, ?array $holidaySet = null, ?DateTimeImmutable $now = null, ?int $hoursOverride = null): ?array {
+    if (trim($rawUploadAt) === '') return null;
+    $tz = new DateTimeZone('Asia/Tehran');
+    try {
+        $raw = new DateTimeImmutable($rawUploadAt, $tz);
+    } catch (Throwable $e) {
+        return null;
+    }
+    if ($holidaySet === null) $holidaySet = getCaseHolidaySet();
+    $now = $now ? $now->setTimezone($tz) : new DateTimeImmutable('now', $tz);
+
+    $isWork = static function (DateTimeImmutable $d) use ($holidaySet): bool {
+        if ((int) $d->format('N') === 5) return false; // جمعه
+        return !isset($holidaySet[$d->format('Y-m-d')]);
+    };
+    $nextWorkingDay7 = static function (DateTimeImmutable $d) use ($isWork): DateTimeImmutable {
+        $d = $d->setTime(7, 0, 0)->modify('+1 day');
+        $guard = 0;
+        while (!$isWork($d) && $guard++ < 400) $d = $d->modify('+1 day');
+        return $d;
+    };
+
+    // ── تعیین «شروع محاسبه» ──
+    // خارج از بازهٔ ۷ تا ۱۶: پیش از ۷ → همان روز ۷ صبح؛ بعد از ۱۶ → روز کاری بعد ۷ صبح.
+    $start = $raw;
+    if (!$isWork($start)) {
+        $start = $nextWorkingDay7($start);
+    } else {
+        $mins = ((int) $start->format('H')) * 60 + (int) $start->format('i');
+        if ($mins < 7 * 60) {
+            $start = $start->setTime(7, 0, 0);
+        } elseif ($mins > 16 * 60) {
+            $start = $nextWorkingDay7($start);
+        }
+    }
+
+    $hours = ($hoursOverride !== null && $hoursOverride > 0)
+        ? min(1000, (int) $hoursOverride)
+        : (($units > 10) ? 72 : 48);
+
+    // ── مهلت: ساعت‌ها + یک روز برای هر جمعه/تعطیلِ واقع در بازه (تا رسیدن به جواب پایدار) ──
+    $extraDays = 0;
+    for ($i = 0; $i < 400; $i++) {
+        $candidate = $start->modify('+' . ($hours + $extraDays * 24) . ' hours');
+        $count = 0;
+        $cursor = $start->setTime(0, 0, 0)->modify('+1 day');
+        $endDay = $candidate->setTime(0, 0, 0);
+        while ($cursor <= $endDay) {
+            if (!$isWork($cursor)) $count++;
+            $cursor = $cursor->modify('+1 day');
+        }
+        if ($count === $extraDays) break;
+        $extraDays = $count;
+    }
+    $deadline = $start->modify('+' . ($hours + $extraDays * 24) . ' hours');
+
+    $design = null;
+    if ($designUploadedAt !== null && trim($designUploadedAt) !== '') {
+        try { $design = new DateTimeImmutable($designUploadedAt, $tz); } catch (Throwable $e) { $design = null; }
+    }
+
+    $rawTs = $raw->getTimestamp();
+    $deadlineTs = $deadline->getTimestamp();
+    $nowTs = $now->getTimestamp();
+    if ($design) {
+        $designTs = $design->getTimestamp();
+        $late = $designTs > $deadlineTs;
+        $state = $late ? 'done_late' : 'done_on_time';
+        $overdue = false;
+        $remainingHours = 0.0;
+        $elapsedHours = max(0.0, ($designTs - $rawTs) / 3600);
+    } else {
+        $late = false;
+        $overdue = $nowTs > $deadlineTs;
+        $state = $overdue ? 'overdue' : 'pending';
+        $remainingHours = max(0.0, ($deadlineTs - $nowTs) / 3600);
+        $elapsedHours = max(0.0, ($nowTs - $rawTs) / 3600);
+    }
+
+    return [
+        'required_hours'     => $hours,
+        'effective_start'    => $start->format('Y-m-d H:i:s'),
+        'deadline'           => $deadline->format('Y-m-d H:i:s'),
+        'deadline_ts'        => $deadlineTs,
+        'raw_at'             => $raw->format('Y-m-d H:i:s'),
+        'design_at'          => $design ? $design->format('Y-m-d H:i:s') : null,
+        'completed'          => $design !== null,
+        'late'               => $late,
+        'overdue'            => $overdue,
+        'state'              => $state,
+        'elapsed_hours'      => $elapsedHours,
+        'remaining_hours'    => $remainingHours,
+        'extra_holiday_days' => $extraDays,
+    ];
+}
+
+/**
+ * استخراج زمان اولین فایل خام و اولین طراحی نهایی از ردیف‌های case_files یک کیس.
+ *   • $cycleStart: شروع آخرین چرخهٔ تایمر (ریست)؛ فایل‌های قدیمی‌تر از آن نادیده گرفته می‌شوند.
+ *   • $coveredDesignAt: زمان طراحیِ کیس اصلی/فرعی که این کیس را پوشش داده است.
+ */
+function caseFileDesignTimingFromRows(array $files, ?string $cycleStart = null, ?string $coveredDesignAt = null): array {
+    $cycleStart = trim((string) $cycleStart);
+    $coveredDesignAt = trim((string) $coveredDesignAt);
+    $raw = null;
+    $design = null;
+    $nonDesign = null;
+    $any = null;
+    foreach ($files as $f) {
+        $ct = trim((string) ($f['created_at'] ?? ''));
+        if ($ct === '') continue;
+        if ($cycleStart !== '' && $ct < $cycleStart) continue;
+        $ft = strtolower(trim((string) ($f['file_type'] ?? '')));
+        if ($any === null || $ct < $any) $any = $ct;
+        if ($ft === 'raw_scan') {
+            if ($raw === null || $ct < $raw) $raw = $ct;
+        }
+        if (in_array($ft, ['final_design', 'design_html'], true)) {
+            if ($design === null || $ct < $design) $design = $ct;
+        }
+        if (!in_array($ft, ['final_design', 'design_html'], true)) {
+            if ($nonDesign === null || $ct < $nonDesign) $nonDesign = $ct;
+        }
+    }
+    if ($cycleStart !== '') {
+        // تایمر جدید از زمان انتخاب‌شده (ریست) شروع می‌شود
+        $raw = $cycleStart;
+    }
+    if ($coveredDesignAt !== '' && ($cycleStart === '' || $coveredDesignAt >= $cycleStart)) {
+        if ($design === null || $coveredDesignAt < $design) $design = $coveredDesignAt;
+    }
+    return ['raw_at' => ($raw ?: ($nonDesign ?: $any)), 'design_at' => $design];
+}
+
+// =====================================================
+// چرخه‌های تایمر طراحی + پوشش طراحی کیس‌های اصلی/زیرمجموعه + خلاصهٔ طراح
+// =====================================================
+
+/** شروع آخرین چرخهٔ تایمر طراحی (ریست) یا null. */
+function getCaseDesignCycleStart(int $caseId): ?string {
+    if ($caseId <= 0) return null;
+    try {
+        $st = db()->prepare('SELECT MAX(started_at) FROM case_design_timer_resets WHERE case_id = ?');
+        $st->execute([$caseId]);
+        $v = $st->fetchColumn();
+        return ($v !== false && $v !== null && trim((string) $v) !== '') ? (string) $v : null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/** تاریخچهٔ ریست‌های تایمر طراحی یک کیس. */
+function getCaseDesignTimerResets(int $caseId, int $limit = 20): array {
+    if ($caseId <= 0) return [];
+    $limit = max(1, min(100, $limit));
+    try {
+        $st = db()->prepare(
+            'SELECT r.*, u.full_name AS created_by_name
+               FROM case_design_timer_resets r
+          LEFT JOIN users u ON u.id = r.created_by
+              WHERE r.case_id = ?
+           ORDER BY r.started_at DESC, r.id DESC
+              LIMIT ' . $limit
+        );
+        $st->execute([$caseId]);
+        return $st->fetchAll();
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/** اطلاعات پوشش طراحی این کیس توسط کیس اصلی/فرعی (در چرخهٔ جاری). */
+function getCaseDesignCoverage(int $caseId, ?string $cycleStart = null): ?array {
+    if ($caseId <= 0) return null;
+    $cycle = trim((string) $cycleStart);
+    try {
+        $st = db()->prepare(
+            'SELECT cov.*, sc.patient_name AS source_patient_name
+               FROM case_design_coverages cov
+          LEFT JOIN cases sc ON sc.id = cov.source_case_id
+              WHERE cov.case_id = ?
+                AND (? = \'\' OR cov.uploaded_at >= ?)
+           ORDER BY cov.uploaded_at ASC, cov.id ASC
+              LIMIT 1'
+        );
+        $st->execute([$caseId, $cycle, $cycle]);
+        $row = $st->fetch();
+        return $row ?: null;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/** ثبت یک چرخهٔ جدید تایمر طراحی (ریست/تایمر مجدد) با امکان تعیین ساعت مهلت. */
+function resetCaseDesignTimer(int $caseId, ?string $startedAt, string $note = '', int $userId = 0, ?int $hoursOverride = null): array {
+    if ($caseId <= 0) return ['ok' => false, 'error' => 'invalid_case'];
+    $startedAt = trim((string) $startedAt);
+    if (function_exists('normalizePersianDigits')) $startedAt = normalizePersianDigits($startedAt);
+    if ($startedAt === '') {
+        try { $startedAt = (string) db()->query('SELECT NOW()')->fetchColumn(); } catch (Throwable $e) {}
+        if ($startedAt === '') $startedAt = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d H:i:s');
+    }
+    if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $startedAt)) $startedAt .= ':00';
+    if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $startedAt)) {
+        return ['ok' => false, 'error' => 'bad_date'];
+    }
+    if ($hoursOverride !== null) {
+        $hoursOverride = (int) $hoursOverride;
+        if ($hoursOverride < 1 || $hoursOverride > 1000) return ['ok' => false, 'error' => 'bad_hours'];
+    }
+    $note = trim((string) $note);
+    if ($note !== '') $note = mb_substr($note, 0, 250);
+    try {
+        $st = db()->prepare('INSERT INTO case_design_timer_resets (case_id, started_at, hours_override, note, created_by) VALUES (?, ?, ?, ?, ?)');
+        $st->execute([$caseId, $startedAt, $hoursOverride, ($note !== '' ? $note : null), ($userId > 0 ? $userId : null)]);
+        // با تایمر جدید، توقف قبلی تایمر برداشته می‌شود تا چرخهٔ جدید فعال باشد.
+        try {
+            db()->prepare('UPDATE cases SET design_timer_stopped_at = NULL, design_timer_stop_reason = NULL, design_timer_stop_note = NULL, design_timer_stopped_by = NULL WHERE id = ?')
+                ->execute([$caseId]);
+        } catch (Throwable $e2) {}
+        return ['ok' => true, 'started_at' => $startedAt, 'hours' => $hoursOverride, 'id' => (int) db()->lastInsertId()];
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'db_error'];
+    }
+}
+
+/** همهٔ شناسه‌های «خانوادهٔ کیس»: ریشه + همهٔ زیرکیس‌های تودرتو. */
+function getCaseDesignFamilyIds(int $caseId): array {
+    if ($caseId <= 0) return [];
+    $rootId = $caseId;
+    try {
+        $cur = $caseId;
+        for ($guard = 0; $guard < 20; $guard++) {
+            $st = db()->prepare('SELECT parent_id FROM cases WHERE id = ? LIMIT 1');
+            $st->execute([$cur]);
+            $p = (int) ($st->fetchColumn() ?: 0);
+            if ($p <= 0 || $p === $cur) break;
+            $rootId = $p;
+            $cur = $p;
+        }
+        $ids = [$rootId => true];
+        $frontier = [$rootId];
+        for ($guard = 0; $guard < 15 && !empty($frontier); $guard++) {
+            $ph = implode(',', array_fill(0, count($frontier), '?'));
+            $st = db()->prepare('SELECT id FROM cases WHERE parent_id IN (' . $ph . ')');
+            $st->execute($frontier);
+            $next = [];
+            foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $id) {
+                $id = (int) $id;
+                if ($id > 0 && !isset($ids[$id])) { $ids[$id] = true; $next[] = $id; }
+            }
+            $frontier = $next;
+        }
+        return array_map('intval', array_keys($ids));
+    } catch (Throwable $e) {
+        return [$caseId];
+    }
+}
+
+/**
+ * ثبت پوشش طراحی برای کیس‌های خانواده (اصلی/زیرمجموعه) وقتی طراح اعلام می‌کند
+ * فایل طراحی را در یک کیس آپلود کرده و بقیهٔ اعضای خانواده را هم پوشش می‌دهد.
+ * @return array{ok:bool,covered:int,total:int,case_ids:array}
+ */
+function recordCaseDesignFamilyCoverage(int $sourceCaseId, int $designFileId = 0, ?string $uploadedAt = null, int $userId = 0): array {
+    $out = ['ok' => true, 'covered' => 0, 'total' => 0, 'case_ids' => []];
+    if ($sourceCaseId <= 0) { $out['ok'] = false; return $out; }
+    $family = getCaseDesignFamilyIds($sourceCaseId);
+    $out['total'] = count($family);
+    if (count($family) <= 1) return $out;
+    $uploadedAt = trim((string) $uploadedAt);
+    $useNow = ($uploadedAt === '' || !preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $uploadedAt));
+    $sql = 'INSERT IGNORE INTO case_design_coverages
+                (case_id, source_case_id, design_file_id, uploaded_at, created_by, created_at)
+            VALUES (?, ?, ?, ' . ($useNow ? 'NOW()' : '?') . ', ?, NOW())';
+    try {
+        $st = db()->prepare($sql);
+        foreach ($family as $cid) {
+            if ((int) $cid === $sourceCaseId) continue;
+            $params = [(int) $cid, $sourceCaseId, ($designFileId > 0 ? $designFileId : null)];
+            if (!$useNow) $params[] = $uploadedAt;
+            $params[] = ($userId > 0 ? $userId : null);
+            $st->execute($params);
+            if ($st->rowCount() > 0) {
+                $out['covered']++;
+                $out['case_ids'][] = (int) $cid;
+            }
+        }
+    } catch (Throwable $e) {
+        $out['ok'] = false;
+    }
+    return $out;
+}
+
+/** آیا تیک «طراحی این کیس شامل کیس اصلی/زیرمجموعه‌ها هم هست» روی کیس فعال است؟ */
+function getCaseDesignCoversFamilyFlag(int $caseId): bool {
+    if ($caseId <= 0) return false;
+    try {
+        $st = db()->prepare('SELECT design_covers_family FROM cases WHERE id = ? LIMIT 1');
+        $st->execute([$caseId]);
+        return (int) ($st->fetchColumn() ?: 0) === 1;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/** آیا روی خود کیس یا یکی از اعضای خانواده‌اش تیک پوشش طراحی فعال است؟ */
+function caseFamilyDesignCoverEnabled(int $caseId): bool {
+    if ($caseId <= 0) return false;
+    if (getCaseDesignCoversFamilyFlag($caseId)) return true;
+    $family = getCaseDesignFamilyIds($caseId);
+    if (count($family) <= 1) return false;
+    try {
+        $ph = implode(',', array_fill(0, count($family), '?'));
+        $st = db()->prepare('SELECT 1 FROM cases WHERE id IN (' . $ph . ') AND design_covers_family = 1 LIMIT 1');
+        $st->execute($family);
+        return (bool) $st->fetchColumn();
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+/**
+ * تغییر تیک «پوشش طراحی خانوادهٔ کیس».
+ * با روشن‌شدن، اگر طراحی نهایی برای همین کیس آپلود شده باشد، پوشش برای
+ * کیس اصلی/زیرمجموعه‌ها همین حالا ثبت می‌شود؛ وگرنه آپلود بعدی طراحی آن را اعمال می‌کند.
+ * با خاموش‌شدن، پوشش‌هایی که منشأ آن‌ها همین کیس بوده‌اند حذف می‌شوند.
+ * @return array{ok:bool,flag:bool,covered:int,removed:int,error?:string}
+ */
+function setCaseDesignCoversFamily(int $caseId, bool $on, int $userId = 0): array {
+    $out = ['ok' => false, 'flag' => $on, 'covered' => 0, 'removed' => 0];
+    if ($caseId <= 0) { $out['error'] = 'invalid_case'; return $out; }
+    try {
+        db()->prepare('UPDATE cases SET design_covers_family = ? WHERE id = ?')->execute([$on ? 1 : 0, $caseId]);
+        if (!$on) {
+            // پوشش‌های مربوط به همین کیس و طراحی‌ای که همین کیس را پوشش داده حذف شوند
+            $fileIds = [];
+            try {
+                $fst = db()->prepare('SELECT DISTINCT design_file_id FROM case_design_coverages WHERE case_id = ? AND design_file_id IS NOT NULL');
+                $fst->execute([$caseId]);
+                $fileIds = array_values(array_filter(array_map('intval', $fst->fetchAll(PDO::FETCH_COLUMN)), static fn($v) => $v > 0));
+            } catch (Throwable $e) {}
+            $st = db()->prepare('DELETE FROM case_design_coverages WHERE case_id = ? OR source_case_id = ?');
+            $st->execute([$caseId, $caseId]);
+            $removed = $st->rowCount();
+            if (!empty($fileIds)) {
+                $ph = implode(',', array_fill(0, count($fileIds), '?'));
+                $dst = db()->prepare('DELETE FROM case_design_coverages WHERE design_file_id IN (' . $ph . ')');
+                $dst->execute($fileIds);
+                $removed += $dst->rowCount();
+            }
+            $out['removed'] = $removed;
+            $out['ok'] = true;
+            return $out;
+        }
+        // فایل طراحی را در کل «خانوادهٔ کیس» (اصلی + زیرمجموعه‌ها) جست‌وجو کن.
+        // اول طراحی خود همین کیس (در چرخهٔ جاری)، و اگر نداشت آخرین طراحی سایر اعضای خانواده.
+        $family = getCaseDesignFamilyIds($caseId);
+        $ownerCaseId = 0;
+        $df = null;
+        $cycle = getCaseDesignCycleStart($caseId);
+        try {
+            $st = db()->prepare("SELECT id, case_id, created_at FROM case_files WHERE case_id = ? AND file_type IN ('final_design','design_html') ORDER BY created_at DESC, id DESC LIMIT 1");
+            $st->execute([$caseId]);
+            $row = $st->fetch();
+            if ($row && ($cycle === null || (string) $row['created_at'] >= $cycle)) {
+                $df = $row; $ownerCaseId = $caseId;
+            }
+        } catch (Throwable $e) {}
+        if (!$df && count($family) > 1) {
+            try {
+                $ph = implode(',', array_fill(0, count($family), '?'));
+                $st = db()->prepare("SELECT id, case_id, created_at FROM case_files WHERE case_id IN ($ph) AND file_type IN ('final_design','design_html') ORDER BY created_at DESC, id DESC LIMIT 1");
+                $st->execute($family);
+                $row = $st->fetch();
+                if ($row) { $df = $row; $ownerCaseId = (int) $row['case_id']; }
+            } catch (Throwable $e) {}
+        }
+        if ($df && $ownerCaseId > 0) {
+            $res = recordCaseDesignFamilyCoverage($ownerCaseId, (int) $df['id'], (string) $df['created_at'], $userId);
+            $out['covered'] = (int) ($res['covered'] ?? 0);
+            $out['source_case_id'] = $ownerCaseId;
+        }
+        $out['ok'] = true;
+    } catch (Throwable $e) {
+        $out['error'] = 'db_error';
+    }
+    return $out;
+}
+
+/**
+ * خلاصهٔ وضعیت طراحی یک یا چند طراح: تعداد واحدها و ساعات عقب‌افتاده از برنامه.
+ * @return array{cases:int,pending_cases:int,pending_units:int,overdue_cases:int,overdue_units:int,overdue_hours:float}
+ */
+function designerDeadlineSummary(array $designerIds, ?array $holidaySet = null, ?DateTimeImmutable $now = null): array {
+    $out = ['cases' => 0, 'pending_cases' => 0, 'pending_units' => 0, 'overdue_cases' => 0, 'overdue_units' => 0, 'overdue_hours' => 0.0];
+    $ids = array_values(array_unique(array_filter(array_map('intval', $designerIds), static fn($v) => $v > 0)));
+    if (empty($ids)) return $out;
+    try {
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $st = db()->prepare("SELECT id, quantity, design_timer_stopped_at, design_delay_waived_at FROM cases WHERE designer_id IN ($ph) AND archived_at IS NULL AND status_id NOT IN (4, 5)");
+        $st->execute($ids);
+        $cases = $st->fetchAll();
+        if (empty($cases)) return $out;
+        $caseIds = array_map(static fn($c) => (int) $c['id'], $cases);
+        $ph2 = implode(',', array_fill(0, count($caseIds), '?'));
+
+        $filesMap = [];
+        $fs = db()->prepare("SELECT case_id, file_type, created_at FROM case_files WHERE case_id IN ($ph2)");
+        $fs->execute($caseIds);
+        foreach ($fs->fetchAll(PDO::FETCH_ASSOC) as $f) {
+            $filesMap[(int) $f['case_id']][] = $f;
+        }
+
+        $resetMap = [];
+        $rs = db()->prepare("SELECT case_id, started_at, hours_override FROM case_design_timer_resets WHERE case_id IN ($ph2) ORDER BY case_id ASC, started_at DESC, id DESC");
+        $rs->execute($caseIds);
+        foreach ($rs->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $rcid = (int) $r['case_id'];
+            if (!isset($resetMap[$rcid]) && !empty($r['started_at'])) {
+                $resetMap[$rcid] = ['started_at' => (string) $r['started_at'], 'hours_override' => !empty($r['hours_override']) ? (int) $r['hours_override'] : null];
+            }
+        }
+
+        $covMap = [];
+        $cs = db()->prepare("SELECT case_id, uploaded_at FROM case_design_coverages WHERE case_id IN ($ph2) ORDER BY uploaded_at ASC, id ASC");
+        $cs->execute($caseIds);
+        foreach ($cs->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $covMap[(int) $r['case_id']][] = (string) $r['uploaded_at'];
+        }
+
+        $hs = $holidaySet ?? getCaseHolidaySet();
+        $now = $now ?: new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran'));
+        $nowTs = $now->getTimestamp();
+
+        foreach ($cases as $c) {
+            $cid = (int) $c['id'];
+            $cycleRow = $resetMap[$cid] ?? null;
+            $cycle = $cycleRow['started_at'] ?? null;
+            $hoursOverride = $cycleRow['hours_override'] ?? null;
+            $covAt = null;
+            foreach (($covMap[$cid] ?? []) as $u) {
+                if ($cycle !== null && $u < $cycle) continue;
+                $covAt = $u; break;
+            }
+            $src = caseFileDesignTimingFromRows($filesMap[$cid] ?? [], $cycle, $covAt);
+            if (empty($src['raw_at'])) continue;
+            $timing = designDeadlineForRawUpload((string) $src['raw_at'], (int) ($c['quantity'] ?? 1), $src['design_at'], $hs, $now, $hoursOverride);
+            if (!$timing) continue;
+            $out['cases']++;
+            if (!empty($c['design_timer_stopped_at'])) {
+                // تایمر متوقف شده؛ در عقب‌مانده/در انتظار حساب نمی‌شود.
+                continue;
+            }
+            if (!empty($c['design_delay_waived_at'])) {
+                // تأخیر این کیس صفر شده است؛ در مجموع ساعات تأخیر حساب نمی‌شود.
+                $timing['overdue'] = false;
+            }
+            $units = max(0, (int) ($c['quantity'] ?? 0));
+            if (empty($timing['completed'])) {
+                $out['pending_cases']++;
+                $out['pending_units'] += $units;
+            }
+            if (!empty($timing['overdue'])) {
+                $out['overdue_cases']++;
+                $out['overdue_units'] += $units;
+                $out['overdue_hours'] += max(0.0, ($nowTs - (int) $timing['deadline_ts']) / 3600);
+            }
+        }
+    } catch (Throwable $e) {
+        // در نبود جدول/خطا، خلاصهٔ صفر برگردان تا داشبورد نشکند
+    }
+    return $out;
+}
+
+/**
+ * گزارش کیس‌های دارای تأخیر طراحی (تحویل با تأخیر یا هنوز عقب‌مانده).
+ * کیس‌های با تایمر متوقف‌شده بدون طراحی، و کیس‌های دارای «تأخیر صفر شده» حساب نمی‌شوند.
+ * @param array|null $designerIds اگر داده شود فقط کیس‌های این طراحان
+ * @param int|null   $branchId    اگر داده شود محدود به دامنهٔ آن شعبه
+ * @return array{rows:array,totals:array}
+ */
+function designDelayReport(?array $designerIds = null, ?int $branchId = null, ?array $holidaySet = null, ?DateTimeImmutable $now = null): array {
+    $out = ['rows' => [], 'totals' => ['cases' => 0, 'units' => 0, 'delay_seconds' => 0, 'overdue_cases' => 0, 'completed_late_cases' => 0]];
+    $where = ['c.archived_at IS NULL'];
+    $params = [];
+    if (!empty($designerIds)) {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $designerIds), static fn($v) => $v > 0)));
+        if (empty($ids)) return $out;
+        $where[] = 'c.designer_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
+        $params = array_merge($params, $ids);
+    }
+    if ($branchId !== null && function_exists('branchCaseScope')) {
+        $bs = branchCaseScope('c', $branchId);
+        if (!empty($bs['sql']) && $bs['sql'] !== '1=1') {
+            $where[] = $bs['sql'];
+            $params = array_merge($params, $bs['params']);
+        }
+    }
+    $sql = "SELECT c.id, c.patient_name, c.quantity, c.status_id, c.designer_id, c.received_date,
+                   c.design_timer_stopped_at, c.design_timer_stop_reason,
+                   c.design_delay_waived_at, c.design_delay_waived_note,
+                   u.full_name AS designer_name, cs.name AS status_name,
+                   (SELECT MIN(cf_r.created_at) FROM case_files cf_r WHERE cf_r.case_id = c.id AND cf_r.file_type = 'raw_scan') AS first_raw_at,
+                   (SELECT MIN(cf_n.created_at) FROM case_files cf_n WHERE cf_n.case_id = c.id AND (cf_n.file_type IS NULL OR cf_n.file_type NOT IN ('final_design','design_html'))) AS first_non_design_at,
+                   (SELECT MAX(rs.started_at) FROM case_design_timer_resets rs WHERE rs.case_id = c.id) AS design_cycle_start,
+                   (SELECT rsh.hours_override FROM case_design_timer_resets rsh WHERE rsh.case_id = c.id ORDER BY rsh.started_at DESC, rsh.id DESC LIMIT 1) AS design_cycle_hours,
+                   (SELECT MIN(cf_d.created_at) FROM case_files cf_d WHERE cf_d.case_id = c.id AND cf_d.file_type IN ('final_design','design_html') AND cf_d.created_at >= COALESCE((SELECT MAX(rs2.started_at) FROM case_design_timer_resets rs2 WHERE rs2.case_id = c.id), '1970-01-01 00:00:00')) AS first_design_at,
+                   (SELECT MIN(cov.uploaded_at) FROM case_design_coverages cov WHERE cov.case_id = c.id AND cov.uploaded_at >= COALESCE((SELECT MAX(rs3.started_at) FROM case_design_timer_resets rs3 WHERE rs3.case_id = c.id), '1970-01-01 00:00:00')) AS first_coverage_at
+              FROM cases c
+         LEFT JOIN users u ON u.id = c.designer_id
+         LEFT JOIN case_statuses cs ON cs.id = c.status_id
+             WHERE " . implode(' AND ', $where) . "
+          ORDER BY c.id DESC";
+    try {
+        $st = db()->prepare($sql);
+        $st->execute($params);
+        $rows = $st->fetchAll();
+    } catch (Throwable $e) {
+        return $out;
+    }
+    $hs = $holidaySet ?? getCaseHolidaySet();
+    $now = $now ?: new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran'));
+    $nowTs = $now->getTimestamp();
+    foreach ($rows as $r) {
+        // کیس‌های با تاخیر صفر شده (بخشیده‌شده) در گزارش نمی‌آیند
+        if (!empty($r['design_delay_waived_at'])) continue;
+        $cycleStart = !empty($r['design_cycle_start']) ? (string) $r['design_cycle_start'] : null;
+        $cycleHours = !empty($r['design_cycle_hours']) ? (int) $r['design_cycle_hours'] : null;
+        $rawAt = $cycleStart ?: ($r['first_raw_at'] ?: ($r['first_non_design_at'] ?: null));
+        if (!$rawAt) continue;
+        $designCandidates = [];
+        if (!empty($r['first_design_at']) && ($cycleStart === null || $r['first_design_at'] >= $cycleStart)) $designCandidates[] = (string) $r['first_design_at'];
+        if (!empty($r['first_coverage_at']) && ($cycleStart === null || $r['first_coverage_at'] >= $cycleStart)) $designCandidates[] = (string) $r['first_coverage_at'];
+        $designAt = !empty($designCandidates) ? min($designCandidates) : null;
+        $timing = designDeadlineForRawUpload((string) $rawAt, (int) ($r['quantity'] ?? 1), $designAt, $hs, $now, $cycleHours);
+        if (!$timing) continue;
+        $kind = '';
+        $delaySec = 0;
+        if (!empty($timing['completed'])) {
+            if (empty($timing['late'])) continue;
+            $kind = 'completed_late';
+            $dTs = !empty($timing['design_at']) ? (new DateTimeImmutable((string) $timing['design_at'], new DateTimeZone('Asia/Tehran')))->getTimestamp() : 0;
+            $delaySec = max(0, $dTs - (int) $timing['deadline_ts']);
+            $out['totals']['completed_late_cases']++;
+        } else {
+            // تایمر متوقف‌شده بدون طراحی، جزو تأخیر فعال حساب نمی‌شود
+            if (!empty($r['design_timer_stopped_at'])) continue;
+            if (empty($timing['overdue'])) continue;
+            $kind = 'overdue';
+            $delaySec = max(0, $nowTs - (int) $timing['deadline_ts']);
+            $out['totals']['overdue_cases']++;
+        }
+        if ($delaySec <= 0) continue;
+        $out['rows'][] = [
+            'id'                 => (int) $r['id'],
+            'patient_name'       => (string) ($r['patient_name'] ?? ''),
+            'quantity'           => (int) ($r['quantity'] ?? 0),
+            'designer_id'        => (int) ($r['designer_id'] ?? 0),
+            'designer_name'      => (string) ($r['designer_name'] ?? ''),
+            'status_name'        => (string) ($r['status_name'] ?? ''),
+            'kind'               => $kind,
+            'deadline'           => (string) ($timing['deadline'] ?? ''),
+            'design_at'          => $timing['design_at'] ?? null,
+            'raw_at'             => (string) ($timing['raw_at'] ?? ''),
+            'required_hours'     => (int) ($timing['required_hours'] ?? 0),
+            'delay_seconds'      => (int) $delaySec,
+            'delay_hours'        => round($delaySec / 3600, 2),
+            'stopped'            => !empty($r['design_timer_stopped_at']),
+        ];
+        $out['totals']['cases']++;
+        $out['totals']['units'] += max(0, (int) ($r['quantity'] ?? 0));
+        $out['totals']['delay_seconds'] += (int) $delaySec;
+    }
+    // مرتب‌سازی: بیشترین تأخیر اول
+    usort($out['rows'], static fn($a, $b) => $b['delay_seconds'] <=> $a['delay_seconds']);
+    return $out;
+}
+
+// =====================================================
 // کیس الاینر شفاف — طرح درمان + تحویل مرحله‌ای
 // =====================================================
 /**
@@ -1215,6 +2116,24 @@ function ensureAlignerSchema($pdo) {
             KEY idx_cad_case (case_id),
             KEY idx_cad_date (delivered_date),
             KEY idx_cad_invoice (invoice_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    } catch (Throwable $e) {}
+
+    // وضعیت مراحل ساخت الاینر (به ازای هر مرحله از هر فک)
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS case_aligner_stage_status (
+            id INT NOT NULL AUTO_INCREMENT,
+            case_id INT NOT NULL,
+            jaw ENUM('upper','lower') NOT NULL,
+            stage_no SMALLINT NOT NULL,
+            status VARCHAR(30) NOT NULL,
+            note VARCHAR(255) NULL,
+            updated_by INT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_cass_stage (case_id, jaw, stage_no),
+            KEY idx_cass_case (case_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     } catch (Throwable $e) {}
 
@@ -1463,6 +2382,129 @@ function deleteCaseAlignerDelivery(int $id): int {
             return $invoiceId;
         }
         return 0;
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
+// =====================================================
+// وضعیت مراحل ساخت الاینر (برای هر مرحله از هر فک)
+// =====================================================
+/** گزینه‌های وضعیت مرحلهٔ ساخت ← برچسب/رنگ/آیکون. */
+function alignerStageStatusOptions(): array {
+    return [
+        'sent_production' => ['label' => 'ارسال به ساخت', 'icon' => '🏭', 'color' => '#92400e', 'bg' => '#fef3c7', 'border' => '#fde68a'],
+        'sent_vacuum'     => ['label' => 'ارسال به وکیوم', 'icon' => '🌀', 'color' => '#075985', 'bg' => '#e0f2fe', 'border' => '#bae6fd'],
+        'delivered'       => ['label' => 'تحویل شد', 'icon' => '✅', 'color' => '#166534', 'bg' => '#dcfce7', 'border' => '#bbf7d0'],
+        'remake'          => ['label' => 'تکرار ساخت', 'icon' => '🔁', 'color' => '#991b1b', 'bg' => '#fee2e2', 'border' => '#fecaca'],
+    ];
+}
+
+/** ردیف‌های وضعیت مراحل یک کیس (مرتب بر اساس فک و شمارهٔ مرحله). */
+function getCaseAlignerStageStatusRows(int $caseId): array {
+    if ($caseId <= 0) return [];
+    try {
+        $st = db()->prepare(
+            'SELECT s.*, u.full_name AS updated_by_name
+               FROM case_aligner_stage_status s
+          LEFT JOIN users u ON u.id = s.updated_by
+              WHERE s.case_id = ?
+           ORDER BY s.jaw ASC, s.stage_no ASC'
+        );
+        $st->execute([$caseId]);
+        return $st->fetchAll();
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/**
+ * گروه‌بندی مراحل پیوسته با وضعیت یکسان برای نمایش (مثلاً «فک بالا: مراحل ۲ تا ۳ — ارسال به ساخت»).
+ * @return array<int, array{jaw:string,from:int,to:int,status:string,note:string,updated_at:string,updated_by_name:string}>
+ */
+function getCaseAlignerStageStatusGroups(int $caseId): array {
+    $rows = getCaseAlignerStageStatusRows($caseId);
+    $groups = [];
+    foreach ($rows as $r) {
+        $jaw = (string) ($r['jaw'] ?? '');
+        $stage = (int) ($r['stage_no'] ?? 0);
+        $status = (string) ($r['status'] ?? '');
+        $note = (string) ($r['note'] ?? '');
+        if ($jaw === '' || $stage <= 0 || $status === '') continue;
+        $lastIdx = count($groups) - 1;
+        if ($lastIdx >= 0) {
+            $g = $groups[$lastIdx];
+            if ($g['jaw'] === $jaw && $g['status'] === $status && $g['note'] === $note && (int) $g['to'] === $stage - 1) {
+                $groups[$lastIdx]['to'] = $stage;
+                if (!empty($r['updated_at']) && $r['updated_at'] > $groups[$lastIdx]['updated_at']) {
+                    $groups[$lastIdx]['updated_at'] = (string) $r['updated_at'];
+                    $groups[$lastIdx]['updated_by_name'] = (string) ($r['updated_by_name'] ?? '');
+                }
+                continue;
+            }
+        }
+        $groups[] = [
+            'jaw' => $jaw,
+            'from' => $stage,
+            'to' => $stage,
+            'status' => $status,
+            'note' => $note,
+            'updated_at' => (string) ($r['updated_at'] ?? ''),
+            'updated_by_name' => (string) ($r['updated_by_name'] ?? ''),
+        ];
+    }
+    return $groups;
+}
+
+/**
+ * ثبت/تغییر وضعیت مراحل یک بازه (مثلاً فک بالا مرحله ۲ تا ۳).
+ * @return array{ok:bool,error?:string,count?:int}
+ */
+function setCaseAlignerStageStatusRange(int $caseId, string $jawRange, int $from, int $to, string $status, ?string $note = null, int $userId = 0, int $maxUpper = 0, int $maxLower = 0): array {
+    if ($caseId <= 0) return ['ok' => false, 'error' => 'invalid_case'];
+    $options = alignerStageStatusOptions();
+    if (!isset($options[$status])) return ['ok' => false, 'error' => 'bad_status'];
+    if (!in_array($jawRange, ['upper', 'lower', 'both'], true)) return ['ok' => false, 'error' => 'bad_jaw'];
+    if ($from < 1 || $to < $from || ($to - $from) > 200) return ['ok' => false, 'error' => 'bad_range'];
+    $jaws = ($jawRange === 'both') ? ['upper', 'lower'] : [$jawRange];
+    if (count($jaws) === 2 && ($maxUpper <= 0 && $maxLower <= 0)) {
+        // هر دو فک وقتی تعداد مراحل ثبت نشده؛ بازه برای هر دو اعمال می‌شود
+    }
+    foreach ($jaws as $jaw) {
+        $max = ($jaw === 'upper') ? $maxUpper : $maxLower;
+        if ($max > 0 && $to > $max) return ['ok' => false, 'error' => 'range_over_max'];
+    }
+    $note = ($note !== null) ? mb_substr(trim($note), 0, 250) : null;
+    if ($note === '') $note = null;
+    $count = 0;
+    try {
+        $up = db()->prepare(
+            'INSERT INTO case_aligner_stage_status (case_id, jaw, stage_no, status, note, updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())
+             ON DUPLICATE KEY UPDATE status = VALUES(status), note = VALUES(note), updated_by = VALUES(updated_by), updated_at = NOW()'
+        );
+        foreach ($jaws as $jaw) {
+            for ($s = $from; $s <= $to; $s++) {
+                $up->execute([$caseId, $jaw, $s, $status, $note, ($userId > 0 ? $userId : null)]);
+                $count++;
+            }
+        }
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'db_error'];
+    }
+    return ['ok' => true, 'count' => $count];
+}
+
+/** پاک‌کردن وضعیت مراحل یک بازه (برگشت به «بدون وضعیت»). */
+function clearCaseAlignerStageStatusRange(int $caseId, string $jawRange, int $from, int $to): int {
+    if ($caseId <= 0 || $from < 1 || $to < $from) return 0;
+    $jaws = ($jawRange === 'both') ? ['upper', 'lower'] : (in_array($jawRange, ['upper', 'lower'], true) ? [$jawRange] : []);
+    if (empty($jaws)) return 0;
+    try {
+        $ph = implode(',', array_fill(0, count($jaws), '?'));
+        $st = db()->prepare('DELETE FROM case_aligner_stage_status WHERE case_id = ? AND jaw IN (' . $ph . ') AND stage_no BETWEEN ? AND ?');
+        $st->execute(array_merge([$caseId], $jaws, [$from, $to]));
+        return $st->rowCount();
     } catch (Throwable $e) {
         return 0;
     }

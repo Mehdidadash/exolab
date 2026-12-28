@@ -22,6 +22,15 @@ $allowedStatusIds = getAllowedStatusIdsForUser();
 $user = current_user();
 $isDoctor = ($user['role'] === 'doctor');
 $isDesigner = ($user['role'] === 'designer');
+// خلاصهٔ عملکرد طراح: مجموع واحدها و ساعات عقب‌افتاده از برنامهٔ طراحی
+$designerSummary = null;
+if (is_designer_user($user)) {
+    $dashDesignerIds = designerScopeIds($user);
+    if (empty($dashDesignerIds) && !empty($user['id'])) $dashDesignerIds = [(int) $user['id']];
+    if (!empty($dashDesignerIds)) {
+        $designerSummary = designerDeadlineSummary($dashDesignerIds);
+    }
+}
 // کاربران بیرونی (پزشک/کلینیک/لابراتوار) نباید نام طراح و لابراتوارهای مرتبط با کیس را
 // ببینند؛ فیلدهای طراح/لابراتوار/برون‌سپاری در فرمِ کیس برای این نقش‌ها رندر نمی‌شوند
 // (مقادیرِ داخلیِ کیس در save_case.php حفظ می‌شوند).
@@ -71,8 +80,8 @@ $fixtureTypesForCase = getFixtureTypes();
 // At the very top, after require_once
 date_default_timezone_set('Asia/Tehran');
 
-// Default: 2 months ago
-$defaultDateFromGregorian = date('Y-m-d', strtotime('-2 months'));
+// Default: 5 months ago
+$defaultDateFromGregorian = date('Y-m-d', strtotime('-5 months'));
 $defaultDateFromJalali = toJalaliDateFormatted($defaultDateFromGregorian);
 
 // Filters
@@ -125,6 +134,21 @@ panel_layout_start('مدیریت کیس‌ها');
     </div>
 </div>
 
+<?php if ($designerSummary):
+    $dsOverdueCases = (int) ($designerSummary['overdue_cases'] ?? 0);
+    $dsOverdueUnits = (int) ($designerSummary['overdue_units'] ?? 0);
+    $dsOverdueHours = (int) round((float) ($designerSummary['overdue_hours'] ?? 0));
+?>
+<div class="form-card" style="margin:0 0 10px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; background:#fff7f7; border:1px solid #fecaca;">
+    <strong style="color:#991b1b;">⏱ برنامهٔ طراحی من:</strong>
+    <span style="background:#fee2e2; color:#991b1b; border-radius:999px; padding:3px 10px; font-size:.84rem; font-weight:700;">عقب‌مانده: <?= toPersianDigits((string) $dsOverdueCases) ?> کیس</span>
+    <span style="background:#fee2e2; color:#991b1b; border-radius:999px; padding:3px 10px; font-size:.84rem; font-weight:700;">مجموع واحدهای عقب‌مانده: <?= toPersianDigits((string) $dsOverdueUnits) ?></span>
+    <span style="background:#fee2e2; color:#991b1b; border-radius:999px; padding:3px 10px; font-size:.84rem; font-weight:700;">مجموع ساعات تأخیر: <?= toPersianDigits((string) $dsOverdueHours) ?> ساعت</span>
+    <a href="cases.php?overdue=1" class="btn" style="background:#991b1b; color:#fff; padding:4px 10px; font-size:.8rem;">مشاهدهٔ عقب‌مانده‌ها</a>
+    <a href="design_delays.php" class="btn" style="background:#6d28d9; color:#fff; padding:4px 10px; font-size:.8rem;">⏱ گزارش تأخیر طراحی</a>
+</div>
+<?php endif; ?>
+
 <!--
   نوار ابزار جدول کیس‌ها:
   این نوار با JS به داخلِ کانتینر DataTables منتقل می‌شود؛ دقیقاً بعد از کادر جست‌وجو
@@ -175,6 +199,10 @@ panel_layout_start('مدیریت کیس‌ها');
             <button type="button" id="toggle-cast-btn" class="btn" style="background:#7c3aed; color:#fff;" onclick="toggleCastRequested()" title="فقط کیس‌هایی که از طراح درخواست کست شده است">🦷 درخواست کست</button>
             <?php // کیس‌هایی که «فوری» علامت خورده‌اند (اولویتِ طراحی) ?>
             <button type="button" id="toggle-urgent-btn" class="btn" style="background:#dc2626; color:#fff;" onclick="toggleUrgent()" title="فقط کیس‌های فوری (اولویتِ طراحی)">🔥 فوری‌ها</button>
+            <?php // فیلتر «عقب‌مانده‌های طراحی»: مهلت ۴۸/۷۲ ساعته (با احتساب پنجرهٔ ۷-۱۶ و تعطیلات) گذشته و طراحی نهایی نیامده ?>
+            <button type="button" id="toggle-overdue-btn" class="btn" style="background:#991b1b; color:#fff;" onclick="toggleOverdue()" title="فقط کیس‌هایی که مهلت طراحی (۴۸ یا ۷۲ ساعته، بدون جمعه و تعطیلات) آن‌ها گذشته و طراحی نهایی هنوز آپلود نشده است">⏰ عقب‌مانده‌های طراحی</button>
+            <?php // فیلتر «اسکن شد یا وضعیت غیرعادی» ?>
+            <button type="button" id="toggle-scan-abnormal-btn" class="btn" style="background:#0891b2; color:#fff;" onclick="toggleScanAbnormal()" title="فقط کیس‌های با وضعیت «اسکن شد» یا وضعیت غیرعادی">🧪 اسکن‌شد / غیرعادی</button>
             <?php if (!$isDesigner): ?>
             <?php // کیس‌هایی که به هیچ فاکتوری اضافه نشده‌اند (پزشک/کلینیک/طراح/برون‌سپاری/طلب شعبه) ?>
             <button type="button" id="uninvoiced-btn" class="btn" style="background:#0d9488; color:#fff;" onclick="toggleUninvoiced()" title="فقط کیس‌هایی که در هیچ فاکتوری نیامده‌اند">🧾 فاکتورنشده‌ها</button>
@@ -1323,6 +1351,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
         var editReceivedJalali = '';   // تاریخ دریافتِ معتبر هنگام ویرایش (از دیتابیس)
         // برای نگه‌داشتن انتخابِ قبلیِ لابراتوار در حالت ویرایش (اگر در لیستِ مقصد نبود)
         window.__LAB_NAMES__ = <?= json_encode(array_column(getAllLabs(), 'full_name', 'id'), JSON_UNESCAPED_UNICODE) ?>;
+        // نام خدمات برای نگه‌داشتن گزینهٔ «خدمت برون‌سپاری‌شده» در کیس زیرمجموعه
+        window.__PRICE_NAMES__ = <?= json_encode(array_column($prices, 'title', 'id'), JSON_UNESCAPED_UNICODE) ?>;
         // برای نگه‌داشتن پزشک/طراحِ کیس در حالت ویرایش (لیست‌های این فرم بر اساس شعبه و
         // فعال‌بودن فیلتر می‌شوند و ممکن است کاربرِ داخل کیس در آن‌ها نباشد → قبلاً مقدار
         // خالی ارسال می‌شد و ذخیره شکست می‌خورد یا مقادیر کیس از دست می‌رفت)
@@ -1493,6 +1523,25 @@ $caseFormCtx = caseFormContextForCurrentUser([
             if (jQuery('#case-clinic-id option[value="' + val + '"]').length) return;
             var nm = (window.__CLINIC_NAMES__ && window.__CLINIC_NAMES__[val]) ? window.__CLINIC_NAMES__[val] : ('کلینیک #' + val);
             jQuery('#case-clinic-id').append(new Option(nm, val));
+        }
+
+        // لابراتوار: اگر لابراتوارِ کیس اصلی/کیس در لیستِ فیلترشدهٔ فعلی نبود،
+        // گزینه‌اش را اضافه کن تا هنگام پیش‌پرکردنِ زیرمجموعه یا ویرایش از بین نرود.
+        function keepLabOption(selId, val){
+            val = String(val || '');
+            if (!val) return;
+            if (jQuery(selId + ' option[value="' + val + '"]').length) return;
+            var nm = (window.__LAB_NAMES__ && window.__LAB_NAMES__[val]) ? window.__LAB_NAMES__[val] : ('لابراتوار #' + val);
+            jQuery(selId).append(new Option(nm, val));
+        }
+
+        // خدمتِ برون‌سپاری‌شده/سایر انتخاب‌های خدمتی را در صورت نبود در لیست نگه دار
+        function keepPriceOption(selId, val){
+            val = String(val || '');
+            if (!val) return;
+            if (jQuery(selId + ' option[value="' + val + '"]').length) return;
+            var nm = (window.__PRICE_NAMES__ && window.__PRICE_NAMES__[val]) ? window.__PRICE_NAMES__[val] : ('خدمت #' + val);
+            jQuery(selId).append(new Option(nm, val));
         }
 
         // ─── وضعیتِ بارگذاریِ قیمت (فی خدمت + فی طراحی) ───
@@ -1819,6 +1868,31 @@ $caseFormCtx = caseFormContextForCurrentUser([
         var castRequestedOnly = (castFilterVal === '1') ? 1 : 0;
         // فیلتر «فوری» — وضعیت اولیه از آدرس (?urgent=1)
         var urgentOnly = <?= !empty($_GET['urgent']) ? 1 : 0 ?>;
+        // فیلتر «عقب‌مانده‌های طراحی» — (?overdue=1)
+        var overdueOnly = <?= !empty($_GET['overdue']) ? 1 : 0 ?>;
+        // فیلتر «اسکن شد یا وضعیت غیرعادی» — (?scan_abnormal=1)
+        var scanAbnormalOnly = <?= !empty($_GET['scan_abnormal']) ? 1 : 0 ?>;
+        // نمایش/مخفی‌بودن کیس‌های «تحویل شد» — پیش‌فرض مخفی، ولی هنگام جست‌وجو نمایش داده می‌شوند.
+        var showDeliveredOn = (localStorage.getItem('cases_show_delivered') === '1');
+
+        // فیلتر سفارشی: کیس‌های تحویل‌شده را پیش‌فرض مخفی کن، مگر دکمهٔ نمایش روشن باشد
+        // یا کاربر در حال جست‌وجو باشد (خواسته: با سرچ، کیس‌های تحویل‌شده هم بیایند).
+        if (window.jQuery && jQuery.fn.dataTable && jQuery.fn.dataTable.ext && jQuery.fn.dataTable.ext.search && !window.__casesDeliveredFilterAdded) {
+            window.__casesDeliveredFilterAdded = true;
+            jQuery.fn.dataTable.ext.search.push(function(settings, searchData, dataIndex, rowData){
+                if (!settings || !settings.nTable || settings.nTable.id !== 'cases-table') return true;
+                if (showDeliveredOn) return true;
+                try {
+                    if (settings.oPreviousSearch && String(settings.oPreviousSearch.sSearch || '').trim() !== '') return true;
+                    var pcols = settings.aoPreSearchCols || [];
+                    for (var i = 0; i < pcols.length; i++) {
+                        if (pcols[i] && String(pcols[i].sSearch || '').trim() !== '') return true;
+                    }
+                } catch (e) {}
+                var stId = (rowData && rowData[35] !== undefined && rowData[35] !== null) ? String(rowData[35]) : '';
+                return stId !== '4';
+            });
+        }
 
         if (window.jQuery && typeof jQuery.fn.DataTable === 'function') {
             var table = jQuery('#cases-table').DataTable({
@@ -1833,8 +1907,9 @@ $caseFormCtx = caseFormContextForCurrentUser([
                         d.date_to = jQuery('#date_to').val() || '';
                         // فیلتر کلینیک ('' = همه، '0' = بدون کلینیک، عدد = شناسهٔ کلینیک)
                         d.clinic_id = jQuery('#clinic_filter').val() || '';
-                        // مخفی‌بودن کیس‌های «تحویل شد» به‌صورت پیش‌فرض (با دکمه قابل نمایش است)
-                        d.show_delivered = (localStorage.getItem('cases_show_delivered') === '1') ? 1 : 0;
+                        // همیشه همهٔ کیس‌ها (از جمله تحویل‌شده‌ها) دریافت شوند تا جست‌وجو و
+                        // فیلترِ سمت کلاینت روی آن‌ها هم کار کند.
+                        d.show_delivered = 1;
                         // فقط کیس‌های «فاکتورنشده» (دکمهٔ نوار ابزار)
                         d.uninvoiced = uninvoicedOnly ? 1 : 0;
                         // فقط کیس‌هایی که برچسبشان چاپ نشده (دکمهٔ نوار ابزار)
@@ -1842,12 +1917,14 @@ $caseFormCtx = caseFormContextForCurrentUser([
                         // فقط کیس‌هایی که از طراح درخواست کست شده است (یا فقط بدون آن)
                         d.cast_requested = castFilterVal;
                         d.urgent = urgentOnly ? 1 : 0;
+                        d.overdue = overdueOnly ? 1 : 0;
+                        d.scan_abnormal = scanAbnormalOnly ? 1 : 0;
                     }
                 },
                 order: [[11, 'desc']], // received_date column
                 responsive: true,
-                pageLength: 100,
-                lengthMenu: [25, 50, 100, 250, 500, -1],
+                pageLength: 500,
+                lengthMenu: [25, 50, 100, 250, 500, 1000, -1],
                 // Place the SearchPanes feature into the table layout (DataTables 2.x)
                 layout: {
                     top1: 'searchPanes'
@@ -1904,6 +1981,14 @@ $caseFormCtx = caseFormContextForCurrentUser([
                         }
                         if (type === 'display' && row[22]) {
                             num += ' <span style="background:#ede9fe; color:#5b21b6; border:1px solid #ddd6fe; border-radius:6px; padding:1px 6px; font-size:0.72rem; font-weight:bold;" title="برای این کیس درخواست کست از طراح ثبت شده است">🦷 کست</span>';
+                        }
+                        if (type === 'display' && row[32]) {
+                            var dlTxt = row[31] ? ('مهلت: ' + row[31]) : '';
+                            num = '<span style="background:#fee2e2; color:#991b1b; border:1px solid #fecaca; border-radius:6px; padding:1px 6px; font-size:0.72rem; font-weight:bold; margin-left:2px;" title="مهلت طراحی گذشته و طراحی نهایی هنوز آپلود نشده — ' + dlTxt + '">⏰ عقب‌مانده</span> ' + num;
+                        } else if (type === 'display' && row[33] === 'done_late') {
+                            num += ' <span style="background:#ffedd5; color:#9a3412; border:1px solid #fed7aa; border-radius:6px; padding:1px 6px; font-size:0.72rem; font-weight:bold;" title="طراحی نهایی بعد از مهلت تعیین‌شده آپلود شده">⏱ با تأخیر</span>';
+                        } else if (type === 'display' && row[33] === 'stopped') {
+                            num += ' <span style="background:#e2e8f0; color:#334155; border:1px solid #cbd5e1; border-radius:6px; padding:1px 6px; font-size:0.72rem; font-weight:bold;" title="تایمر طراحی این کیس متوقف شده است">⏹ متوقف</span>';
                         }
                         if (type === 'display' && row[19]) {
                             num += ' <span style="background:#fee2e2; color:#b91c1c; border-radius:6px; padding:1px 6px; font-size:0.72rem; font-weight:bold;" title="کامنت یا فایل جدید از آخرین بازدید شما">💬 جدید</span>';
@@ -2038,18 +2123,18 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 }
             } catch(e){}
 
-            // نمایش/مخفی کردن کیس‌های «تحویل شد» (پیش‌فرض مخفی)
+            // نمایش/مخفی کردن کیس‌های «تحویل شد» (پیش‌فرض مخفی؛ با جست‌وجو خودکار نمایش داده می‌شوند)
             window.updateDeliveredBtn = function(){
                 var b = document.getElementById('toggle-delivered-btn');
                 if (!b) return;
-                var on = localStorage.getItem('cases_show_delivered') === '1';
-                b.textContent = on ? '🙉 مخفی کردن تحویل‌شده‌ها' : '🙈 نمایش تحویل‌شده‌ها';
+                b.textContent = showDeliveredOn ? '🙉 مخفی کردن تحویل‌شده‌ها' : '🙈 نمایش تحویل‌شده‌ها';
             };
             window.toggleDelivered = function(){
-                var on = localStorage.getItem('cases_show_delivered') === '1';
-                localStorage.setItem('cases_show_delivered', on ? '0' : '1');
+                showDeliveredOn = !showDeliveredOn;
+                try { localStorage.setItem('cases_show_delivered', showDeliveredOn ? '1' : '0'); } catch(e){}
                 window.updateDeliveredBtn();
-                try { table.ajax.reload(); } catch(e){}
+                // فیلتر سمت کلاینت است؛ نیازی به دریافت دوبارهٔ داده نیست.
+                try { table.draw(false); } catch(e){}
             };
             if (typeof window.updateDeliveredBtn === 'function') window.updateDeliveredBtn();
 
@@ -2192,6 +2277,63 @@ $caseFormCtx = caseFormContextForCurrentUser([
             };
             window.updateUrgentBtn();
             if (urgentOnly) { try { table.ajax.reload(null, false); } catch(e){} }
+
+            // ── فیلتر «عقب‌مانده‌های طراحی» ──
+            // کیس‌هایی که مهلت طراحی‌شان (۴۸ ساعت برای ≤۱۰ واحد، ۷۲ ساعت برای >۱۰ واحد،
+            // با احتساب پنجرهٔ ۷ تا ۱۶ و حذف جمعه/تعطیلات) گذشته و طراحی نهایی نیامده است.
+            window.updateOverdueBtn = function(){
+                var b = document.getElementById('toggle-overdue-btn');
+                if (!b) return;
+                if (overdueOnly) {
+                    b.textContent = '⏰ فقط عقب‌مانده‌ها ✓';
+                    b.style.background = '#0F172A';
+                    b.title = 'کلیک کنید تا همهٔ کیس‌ها نمایش داده شوند';
+                } else {
+                    b.textContent = '⏰ عقب‌مانده‌های طراحی';
+                    b.style.background = '#991b1b';
+                    b.title = 'فقط کیس‌هایی که مهلت طراحی آن‌ها گذشته و طراحی نهایی هنوز آپلود نشده است';
+                }
+            };
+            window.toggleOverdue = function(){
+                overdueOnly = overdueOnly ? 0 : 1;
+                window.updateOverdueBtn();
+                try {
+                    var url = new URL(window.location.href);
+                    if (overdueOnly) { url.searchParams.set('overdue', '1'); } else { url.searchParams.delete('overdue'); }
+                    window.history.replaceState({}, '', url.toString());
+                } catch(e){}
+                try { table.ajax.reload(); } catch(e){}
+            };
+            window.updateOverdueBtn();
+            if (overdueOnly) { try { table.ajax.reload(null, false); } catch(e){} }
+
+            // ── فیلتر «اسکن شد / غیرعادی» ──
+            // کیس‌های با وضعیت «اسکن شد» یا هر وضعیت غیرعادی (is_abnormal یا sort_order > 30)
+            window.updateScanAbnormalBtn = function(){
+                var b = document.getElementById('toggle-scan-abnormal-btn');
+                if (!b) return;
+                if (scanAbnormalOnly) {
+                    b.textContent = '🧪 اسکن‌شد/غیرعادی ✓';
+                    b.style.background = '#0F172A';
+                    b.title = 'کلیک کنید تا همهٔ کیس‌ها نمایش داده شوند';
+                } else {
+                    b.textContent = '🧪 اسکن‌شد / غیرعادی';
+                    b.style.background = '#0891b2';
+                    b.title = 'فقط کیس‌های با وضعیت «اسکن شد» یا وضعیت غیرعادی';
+                }
+            };
+            window.toggleScanAbnormal = function(){
+                scanAbnormalOnly = scanAbnormalOnly ? 0 : 1;
+                window.updateScanAbnormalBtn();
+                try {
+                    var url = new URL(window.location.href);
+                    if (scanAbnormalOnly) { url.searchParams.set('scan_abnormal', '1'); } else { url.searchParams.delete('scan_abnormal'); }
+                    window.history.replaceState({}, '', url.toString());
+                } catch(e){}
+                try { table.ajax.reload(); } catch(e){}
+            };
+            window.updateScanAbnormalBtn();
+            if (scanAbnormalOnly) { try { table.ajax.reload(null, false); } catch(e){} }
 
             // فیلتر کلینیک: با تغییرِ انتخاب، جدول فوراً دوباره بارگذاری شود
             // (قبلاً فقط در دادهٔ درخواست خوانده می‌شد و بدون زدن «اعمال بازه تاریخ» هیچ اتفاقی نمی‌افتاد)
@@ -2357,6 +2499,29 @@ $caseFormCtx = caseFormContextForCurrentUser([
 
                     jQuery('#case-type').val(parentCase.case_type || 'doctor');
                     toggleCaseType(jQuery('#case-type').val());
+                    // ── لابراتوار همکار/برون‌سپاری و برون‌سپاری جانبی از کیس اصلی ارث می‌رسد ──
+                    var parentCaseType = String(parentCase.case_type || 'doctor');
+                    if (parentCaseType === 'lab_in' || parentCaseType === 'lab_out') {
+                        keepLabOption('#case-lab-id', parentCase.lab_id);
+                        jQuery('#case-lab-id').val(parentCase.lab_id || '');
+                    }
+                    keepLabOption('#case-outsourced-lab', parentCase.outsourced_lab_id);
+                    jQuery('#case-outsourced-lab').val(parentCase.outsourced_lab_id || '');
+                    keepPriceOption('#case-outsourced-service', parentCase.outsourced_service_id);
+                    jQuery('#case-outsourced-service').val(parentCase.outsourced_service_id || '');
+                    jQuery('#case-outsourced-qty').val(parentCase.outsourced_qty || 0);
+                    if (parentCase.outsourced_rate != null && parentCase.outsourced_rate !== '') {
+                        jQuery('#case-outsourced-rate').val(parentCase.outsourced_rate);
+                    }
+                    // اگر کیس اصلی برون‌سپاری جانبی دارد، پنل آن در فرم زیرمجموعه باز شود
+                    if ((parentCase.outsourced_lab_id || parentCase.outsourced_service_id) && !window.__SUBCASE_SIDE_OPENED__) {
+                        var soBodySub = document.getElementById('side-outsource-body');
+                        if (soBodySub && soBodySub.style.display === 'none') {
+                            var soToggleSub = document.getElementById('side-outsource-toggle');
+                            if (soToggleSub) soToggleSub.click();
+                        }
+                        window.__SUBCASE_SIDE_OPENED__ = true;
+                    }
                     keepDoctorOption(parentCase.doctor_id);
                     jQuery('#case-doctor-id').val(parentCase.doctor_id || '');
                     // کلینیکِ کیسِ اصلی (اول گزینه را اضافه کن، بعد مقدار بده)
@@ -2411,7 +2576,8 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     // «درخواست کست» کیسِ زیرمجموعه هم از کیسِ اصلی ارث می‌رسد
                     var castSub = document.getElementById('case-cast-requested');
                     if (castSub) castSub.checked = !!Number(parentCase.case_cast_requested || 0);
-                    if (typeof syncLabFeeField === 'function') syncLabFeeField();
+                    var hasParentOutRate = parentCase.outsourced_rate != null && parentCase.outsourced_rate !== '';
+                    if (typeof syncLabFeeField === 'function') syncLabFeeField({ noFetch: hasParentOutRate });
                     <?php if (!$isDoctor): ?>
                     setTimeout(function(){ initCaseReceivedDate(); }, 100);
                     <?php endif; ?>
@@ -2562,6 +2728,7 @@ $caseFormCtx = caseFormContextForCurrentUser([
                     var pwEl = document.getElementById('case-files-progress');
                     if (pwEl) pwEl.style.display = 'none';
                     if (window.CaseFiles) window.CaseFiles.reset();
+                    if (window.CaseLibAttach) window.CaseLibAttach.reset();
                 }
                 if (!jQuery('#case-received-date').val()) {
                     jQuery('#case-received-date').val(todayJalali);
@@ -2608,6 +2775,7 @@ $caseFormCtx = caseFormContextForCurrentUser([
                 if (soCaret) soCaret.textContent = '▾';
                 // فایل‌ها + پیشرفت آپلود
                 if (window.CaseFiles) window.CaseFiles.reset();
+                if (window.CaseLibAttach) window.CaseLibAttach.reset();
                 var progWrap = document.getElementById('case-files-progress');
                 if (progWrap) progWrap.style.display = 'none';
                 // دکمهٔ ذخیره

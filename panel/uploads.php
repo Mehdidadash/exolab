@@ -102,7 +102,12 @@ $upErrText = [
 <?php endif; ?>
 <div class="form-card" style="max-width:760px; margin:0 auto 24px;">
     <h3>آپلود فایل جدید</h3>
-    <p style="color:#555; margin:6px 0 12px;">می‌توانید چند فایل را همزمان انتخاب کنید (ZIP/RAR/عکس/مدل سه‌بعدی). اگر چند فایل انتخاب کنید، می‌توانید همه را در یک فایل ZIP بسته‌بندی کنید. اتصال به کیس اختیاری است.</p>
+    <p style="color:#555; margin:6px 0 12px;">
+        می‌توانید چند فایل را همزمان انتخاب کنید (ZIP/RAR/عکس/مدل سه‌بعدی). اگر چند فایل انتخاب کنید، می‌توانید همه را در یک فایل ZIP بسته‌بندی کنید. اتصال به کیس اختیاری است.
+        <br>
+        <b>نکته:</b> فایل ZIP پس از آپلود، به‌صورت خودکار داخل پوشه‌ای هم‌نام با خودِ فایل ZIP باز می‌شود
+        (تا فایل‌های سه‌بعدی/عکس/متن داخلش بدون دانلود کل ZIP قابل مشاهده باشند) و فایل ZIP برای صرفه‌جویی در فضا حذف می‌شود.
+    </p>
     <form id="upload-form" method="post" enctype="multipart/form-data" novalidate style="margin-top:12px;">
         <input type="hidden" name="_csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
         <div class="form-group">
@@ -182,6 +187,25 @@ $upErrText = [
     // هر ردیف: نام | حجم | نوع | تاریخ | عملیات. پوشه‌ها گروه می‌شوند و با یک کلیک باز/بسته می‌شوند.
     // دکمه‌ها فقط اگر کاربر مجاز باشد ساخته می‌شوند؛ چون ستونِ عملیات هم‌تراز است،
     // نبودِ دکمه‌ها چیدمان بقیهٔ ردیف‌ها را به‌هم نمی‌زند.
+    // متادیتای زیرِ نامِ فایل در «نمای Details»: نوع + تاریخ + توضیحاتِ ثبت‌شده هنگام آپلود
+    $uplRowMeta = function (array $u, bool $withUploader = false): string {
+        $parts = [];
+        if ($withUploader) {
+            $parts[] = '👤 ' . htmlspecialchars((string) (($u['uploader_name'] ?? '') !== '' ? $u['uploader_name'] : '—'));
+        }
+        $ext = strtolower((string) pathinfo((string) ($u['original_name'] ?? ''), PATHINFO_EXTENSION));
+        $parts[] = caseFileBadge($u['file_type'] ?? null, $ext);
+        if (!empty($u['created_at'])) {
+            $parts[] = '📅 ' . toJalaliDateTimeFormatted($u['created_at']);
+        }
+        $html = '<div style="font-size:0.72rem; color:#6b7280; display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:2px;">'
+              . implode('', array_map(static fn($p) => '<span>' . $p . '</span>', $parts)) . '</div>';
+        $desc = trim((string) ($u['description'] ?? ''));
+        if ($desc !== '') {
+            $html .= '<div class="file-desc" style="font-size:0.78rem; color:#374151; background:#f3f4f6; border-radius:6px; padding:4px 6px; margin-top:3px; white-space:pre-wrap; line-height:1.6;">📝 ' . htmlspecialchars($desc) . '</div>';
+        }
+        return $html;
+    };
     $myFileRows = [];
     foreach ($uploads as $u) {
         $canDelete = ((int) $u['user_id'] === (int) $user['id']);
@@ -207,17 +231,24 @@ $upErrText = [
             'file_type' => $u['file_type'] ?? null,
             'mime'     => $u['mime'] ?? null,
             'actions'  => $acts,
+            'name_extra' => $uplRowMeta($u, false),
         ];
     }
     require_once __DIR__ . '/../includes/file_details_view.php';
-    // دکمهٔ «الصاق پوشه به کیس» — __FULLPATH__ توسط کامپوننت با مسیر کامل پر می‌شود
+    // دکمه‌های «الصاق پوشه» و «حذف پوشه» — جاوااسکریپت قبل از حذف هشدار می‌دهد.
     $uplAttachFolderBtn = '<button type="button" class="btn js-upl-attach-folder" style="background:#ede9fe; color:#5b21b6;"'
         . ' data-folder="__FULLPATH__" title="الصاق همهٔ فایل‌های این پوشه به یک کیس">📎 الصاق پوشه</button>';
+    $uplDelFolderBtn = '<form method="post" action="delete_upload_folder.php" class="js-upl-del-folder"'
+        . ' data-folder="__FULLPATH__" data-label="__FOLDER__" data-count="__COUNT__">'
+        . csrf_field()
+        . '<input type="hidden" name="folder" value="__FOLDER__">'
+        . '<button type="submit" class="btn" style="background:#fee2e2; color:#991b1b;" title="حذف این پوشه و همهٔ فایل‌های داخلش">🗑 حذف پوشه</button>'
+        . '</form>';
     renderFileDetailsView($myFileRows, [
         'empty'         => 'هنوز فایلی آپلود نکرده‌اید.',
         'folder_rename' => ['action' => 'rename_upload_folder.php', 'all' => 0],
         'folder_download_action' => 'download_upload_folder.php?folder=__FOLDER__',
-        'folder_actions' => $uplAttachFolderBtn,
+        'folder_actions' => $uplAttachFolderBtn . $uplDelFolderBtn,
     ]);
     ?>
 </div>
@@ -264,6 +295,7 @@ $upErrText = [
             'mime'     => $u['mime'] ?? null,
             'meta'     => (string) ($u['uploader_name'] ?? ''),
             'actions'  => $acts,
+            'name_extra' => $uplRowMeta($u, true),
         ];
     }
     if (!function_exists('renderFileDetailsView')) {
@@ -272,13 +304,22 @@ $upErrText = [
     // در کتابخانهٔ مشترک، مسیرِ پوشه یک سگمنتِ گروه دارد؛ دکمهٔ الصاق باید گروه را تشخیص دهد.
     $uplAttachFolderBtnAll = '<button type="button" class="btn js-upl-attach-folder" style="background:#ede9fe; color:#5b21b6;"'
         . ' data-folder="__FULLPATH__" data-scope="shared" title="الصاق همهٔ فایل‌های این پوشه به یک کیس">📎 الصاق پوشه</button>';
+    // حذف پوشهٔ کتابخانهٔ مشترک فقط برای همان آپلودکننده (__USERID__ از سگمنت گروه استخراج می‌شود)
+    $uplDelFolderBtnAll = '<form method="post" action="delete_upload_folder.php" class="js-upl-del-folder"'
+        . ' data-folder="__FULLPATH__" data-label="__FOLDER__" data-count="__COUNT__">'
+        . csrf_field()
+        . '<input type="hidden" name="folder" value="__FOLDER__">'
+        . '<input type="hidden" name="all" value="1">'
+        . '<input type="hidden" name="user" value="__USERID__">'
+        . '<button type="submit" class="btn" style="background:#fee2e2; color:#991b1b;" title="حذف این پوشه و همهٔ فایل‌های داخلش">🗑 حذف پوشه</button>'
+        . '</form>';
     renderFileDetailsView($allFileRows, [
         'empty'         => 'فایلی در کتابخانه نیست.',
         'folder_rename' => ['action' => 'rename_upload_folder.php', 'all' => 1],
         'folder_download_action' => 'download_upload_folder.php?folder=__FOLDER__&all=1',
         // سگمنتِ اولِ مسیر فقط «گروهِ آپلودکننده» است؛ در عملیات پوشه نباید بیاید.
         'strip_first_segment' => true,
-        'folder_actions' => $uplAttachFolderBtnAll,
+        'folder_actions' => $uplAttachFolderBtnAll . $uplDelFolderBtnAll,
     ]);
     ?>
 </div>
@@ -412,6 +453,8 @@ $upErrText = [
             f.action = action;
             var fields = { folder: folder, new_name: name, _csrf_token: csrf };
             if (scopeAll) fields.all = '1';
+            var scopeUser = ren.getAttribute('data-scope-user');
+            if (scopeUser) fields.user = scopeUser;
             Object.keys(fields).forEach(function(k){
                 var inp = document.createElement('input');
                 inp.type = 'hidden'; inp.name = k; inp.value = fields[k];
@@ -437,6 +480,25 @@ $upErrText = [
             if (!sel || !sel.value) return;
             uplPost('link_user_upload_to_case.php', { upload_id: uid, case_id: sel.value }, function(){ location.reload(); });
         }
+    });
+})();
+</script>
+<script>
+(function(){
+    // ── هشدارِ حذف پوشهٔ کتابخانه (قبل از ارسال فرم) ──
+    document.addEventListener('submit', function(e){
+        var form = e.target && e.target.closest ? e.target.closest('form.js-upl-del-folder') : null;
+        if (!form) return;
+        var name  = form.getAttribute('data-label') || form.getAttribute('data-folder') || '';
+        var count = form.getAttribute('data-count') || '';
+        var msg = '⚠️ هشدار: پوشهٔ «' + name + '» و همهٔ ' + count + ' فایل داخلش برای همیشه حذف می‌شوند.\n'
+                + 'این عملیات برگشت‌ناپذیر است. آیا مطمئن هستید؟';
+        if (!window.confirm(msg)) {
+            e.preventDefault();
+            return;
+        }
+        var b = form.querySelector('button[type="submit"]');
+        if (b) { b.disabled = true; b.textContent = 'در حال حذف...'; }
     });
 })();
 </script>

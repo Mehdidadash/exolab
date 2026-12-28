@@ -52,10 +52,22 @@ if ($caseId <= 0) {
 }
 
 // ─── دسترسی ───
-$canManage = is_admin()
+$hasFullManage = is_admin()
     || has_permission('edit_cases')
     || has_permission('upload_files')
     || has_permission('upload_design_files');
+$canManage = $hasFullManage;
+if (!$canManage) {
+    // «خود آپلودکننده» هم بتواند نام پوشهٔ آپلودی‌اش را عوض کند یا حذفش کند؛
+    // کنترلِ دقیقِ مالکیتِ پوشه داخل هر اکشن (rename/delete) انجام می‌شود.
+    try {
+        $ownChk = db()->prepare('SELECT 1 FROM case_files WHERE case_id = ? AND uploader_id = ? LIMIT 1');
+        $ownChk->execute([$caseId, (int) ($user['id'] ?? 0)]);
+        $canManage = (bool) $ownChk->fetchColumn();
+    } catch (Throwable $e) {
+        $canManage = false;
+    }
+}
 if (!$canManage) {
     http_response_code(403);
     echo json_encode(['success' => false, 'error' => 'forbidden'], JSON_UNESCAPED_UNICODE);
@@ -97,12 +109,38 @@ function folderExists(int $caseId, string $folder): bool {
     return (bool) $st->fetchColumn();
 }
 
+/**
+ * آیا همهٔ فایل‌های واقعیِ این پوشه را همین کاربر آپلود کرده است؟
+ * برای اینکه «خود آپلودکننده» هم بتواند نام پوشه را عوض کند یا حذفش کند.
+ */
+function folderOwnedByUploader(int $caseId, string $folder, int $userId): bool {
+    if ($userId <= 0) return false;
+    $st = db()->prepare('SELECT uploader_id, rel_path FROM case_files WHERE case_id = ? AND (rel_path = ? OR rel_path LIKE ?)');
+    $st->execute([$caseId, $folder, $folder . '/%']);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    if (empty($rows)) return false;
+    $real = 0;
+    $keepMine = false;
+    foreach ($rows as $r) {
+        $rel = (string) ($r['rel_path'] ?? '');
+        $up = (int) ($r['uploader_id'] ?? 0);
+        if (substr($rel, -5) === '.keep') {
+            if ($up === $userId) $keepMine = true;
+            continue;
+        }
+        $real++;
+        if ($up !== $userId) return false;
+    }
+    return $real > 0 || $keepMine;
+}
+
 $pdo = db();
 
 switch ($action) {
 
     // ══════════════ ساخت پوشه ══════════════
     case 'create': {
+        if (!$hasFullManage) folderError('forbidden', 403);
         $parent = sanitizeRelPath((string) ($_POST['parent'] ?? ''));
         $name   = cleanFolderSegment((string) ($_POST['name'] ?? ''));
         if ($name === null) folderError('bad_name');
@@ -114,6 +152,12 @@ switch ($action) {
         }
         if (folderExists($caseId, $folder)) {
             folderError('duplicate');
+        }
+
+        // پوشهٔ فیزیكی واقعی نیز ساخته می‌شود (در uploads/cases/{id}/...)
+        $physFolder = function_exists('caseUploadPhysicalDirFromPath') ? caseUploadPhysicalDirFromPath($folder) : $folder;
+        if ($physFolder !== '') {
+            ensure_uploads_dir('cases/' . $caseId . '/' . $physFolder);
         }
 
         // ردیفِ نگهدارنده: پوشهٔ خالی را زنده نگه می‌دارد.
@@ -147,12 +191,14 @@ switch ($action) {
 
     // ══════════════ تغییر نام پوشه ══════════════
     case 'rename': {
-        // تغییر نام/جابه‌جاییِ پوشمه بر همهٔ فایل‌های داخل آن اثر می‌گذارد (از جمله فایل‌های
-        // طراحانِ دیگر) → همان محدودیتِ حذفِ پوشه اعمال می‌شود.
-        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files');
-        if (!$canManageAllFiles) folderError('forbidden', 403);
+        // مدیر (شامل مدیر شعبه) یا دارندهٔ مجوزهای فایل → هر پوشه؛ در غیر این صورت
+        // «خود آپلودکننده» فقط پوشه‌ای که همهٔ فایل‌هایش را خودش آپلود کرده است.
+        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files') || has_permission('upload_design_files');
         $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
         if ($folder === null || $folder === '') folderError('invalid_folder');
+        if (!$canManageAllFiles && !folderOwnedByUploader($caseId, $folder, (int) $user['id'])) {
+            folderError('forbidden', 403);
+        }
 
         $newSeg = cleanFolderSegment((string) ($_POST['new_name'] ?? ''));
         if ($newSeg === null) folderError('bad_name');
@@ -208,14 +254,15 @@ switch ($action) {
 
     // ══════════════ حذف پوشه ══════════════
     case 'delete': {
-        // حذفِ پوشمه یعنی حذفِ **همهٔ** فایل‌های داخلش — از جمله فایل‌هایی که یک «طراحِ دیگر»
-        // آپلود کرده و برای کاربر فعلی پنهان است. پس فقط کسانی که مجوزِ مدیریتِ همهٔ
-        // فایل‌های کیس را دارند (مدیر/کارمند/دارای upload_files یا edit_cases).
-        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files');
-        if (!$canManageAllFiles) folderError('forbidden', 403);
+        // مدیر (شامل مدیر شعبه) یا دارندهٔ مجوز فایل → هر پوشه؛ در غیر این صورت
+        // «خود آپلودکننده» فقط پوشه‌ای که همهٔ فایل‌هایش را خودش آپلود کرده است.
+        $canManageAllFiles = is_admin() || has_permission('edit_cases') || has_permission('upload_files') || has_permission('upload_design_files');
 
         $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
         if ($folder === null || $folder === '') folderError('invalid_folder');
+        if (!$canManageAllFiles && !folderOwnedByUploader($caseId, $folder, (int) $user['id'])) {
+            folderError('forbidden', 403);
+        }
         if (!folderExists($caseId, $folder)) folderError('not_found', 404);
 
         $st = $pdo->prepare(
@@ -241,9 +288,17 @@ switch ($action) {
                 $isKeep = (substr($rel, -5) === '.keep');
 
                 if (!$isKeep) {
-                    $abs = rtrim((string) $caseDir, '/\\') . DIRECTORY_SEPARATOR . basename((string) $r['filename']);
+                    $abs = resolve_upload_path('cases/' . $caseId . '/' . $r['filename']);
+                    $removed = false;
                     if (is_file($abs)) {
-                        if (@unlink($abs)) { $deletedFiles++; } else { $failedFiles++; }
+                        if (@unlink($abs)) { $deletedFiles++; $removed = true; } else { $failedFiles++; }
+                    }
+                    $legacy = legacy_uploads_path('cases/' . $caseId . '/' . $r['filename']);
+                    if ($legacy !== $abs && is_file($legacy)) {
+                        if (@unlink($legacy)) { $deletedFiles++; $removed = true; } else { $failedFiles++; }
+                    }
+                    if ($removed && function_exists('cleanupEmptyUploadDirs')) {
+                        cleanupEmptyUploadDirs(dirname((string) $abs), (string) $caseDir);
                     }
                 }
                 $del->execute([(int) $r['id']]);
@@ -253,6 +308,15 @@ switch ($action) {
         } catch (Throwable $e) {
             $pdo->rollBack();
             folderError('delete_failed', 500);
+        }
+
+        // پاک‌کردن پوشهٔ فیزیکیِ خالیِ همین پوشه (اگر باشد)
+        if (function_exists('cleanupEmptyUploadDirs')) {
+            $physFolder = function_exists('caseUploadPhysicalDirFromPath') ? caseUploadPhysicalDirFromPath($folder) : $folder;
+            if ($physFolder !== '') {
+                $folderAbs = uploads_path('cases/' . $caseId . '/' . $physFolder);
+                if (is_dir($folderAbs)) cleanupEmptyUploadDirs($folderAbs, (string) $caseDir);
+            }
         }
 
         // پیوندهای فایل‌های حذف‌شده (جدول اختیاری است)

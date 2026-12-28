@@ -598,12 +598,39 @@ function handleCaseFileUploads(int $caseId, array $files, array $relPaths = [], 
             continue;
         }
 
+        // ── فایل ZIP: استخراج خودکار داخل پوشه‌ای هم‌نام و حذف خودِ ZIP ──
+        if ($ext === 'zip') {
+            $curUp = function_exists('current_user') ? current_user() : null;
+            $zipRes = storeCaseZipAsFolder(
+                $caseId,
+                $tmp,
+                $orig,
+                $uploadDir,
+                $fileType,
+                null,
+                (int) ($curUp['id'] ?? 0),
+                $relPath
+            );
+            if (!empty($zipRes['extracted'])) {
+                foreach (($zipRes['errors'] ?? []) as $ze) {
+                    if ($ze !== 'zip_open_failed' && $ze !== 'zip_unsupported') $errors[] = $ze;
+                }
+                continue;
+            }
+        }
+
         // Dedup display name: if a file with the same name already exists for this case, append _YYYYMMDD
         // نام‌گذاری خودکار (تابع مشترک با بقیهٔ مسیرهای آپلود)
-        $displayName = caseFileDisplayName($caseId, $orig, $fileType, isFolderUploadFile($relPath), $folderName);
+        $displayName = caseFileDisplayName($caseId, $orig, $fileType, isFolderUploadFile($relPath), $folderName, $relPath);
 
+        // پوشهٔ فیزیکی واقعی برای فایل‌های داخل پوشه
+        $physicalDir = caseFilePhysicalDir($relPath);
+        if ($physicalDir !== '') {
+            ensure_uploads_dir('cases/' . $caseId . '/' . $physicalDir);
+        }
         $safe = bin2hex(random_bytes(8)) . '.' . $ext;
-        $dest = $uploadDir . $safe;
+        $storedName = storeNameInFolder($relPath, $safe);
+        $dest = $uploadDir . str_replace('/', DIRECTORY_SEPARATOR, $storedName);
 
         if (move_uploaded_file($tmp, $dest)) {
             @chmod($dest, 0644);
@@ -611,8 +638,9 @@ function handleCaseFileUploads(int $caseId, array $files, array $relPaths = [], 
                 $ins = db()->prepare(
                     'INSERT INTO case_files (case_id, filename, original_name, rel_path, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())'
                 );
-                $ins->execute([$caseId, $safe, $displayName, $relPath, $mime, $size]);
+                $ins->execute([$caseId, $storedName, $displayName, $relPath, $mime, $size]);
             } catch (\Throwable $e) {
+                @unlink($dest);
                 $errors[] = "db_insert_error";
                 error_log("save_case: DB insert failed for $orig: " . $e->getMessage());
             }
@@ -700,6 +728,20 @@ try {
 
     log_case_activity($caseId, $id ? 'update' : 'create', $id ? 'ویرایش کیس' : 'ایجاد کیس');
 
+    // ── الصاق فایل/پوشه‌های آپلودشدهٔ سایت که در فرمِ کیس انتخاب شده‌اند ──
+    $attachedUploads = 0;
+    if (function_exists('attachLibraryUploadsToCaseFromRequest')) {
+        $attachedUploads = attachLibraryUploadsToCaseFromRequest(
+            $caseId,
+            is_array($currentUser) ? $currentUser : [],
+            $_POST['attach_uploads'] ?? [],
+            $_POST['attach_folders'] ?? []
+        );
+        if ($attachedUploads > 0) {
+            log_case_activity($caseId, 'file_link', 'الصاق ' . $attachedUploads . ' فایل از فایل‌های آپلودشدهٔ سایت');
+        }
+    }
+
     // ── درخواست کست: ثبتِ رویداد + اعلان به طراحِ همان کیس ──
     // (فقط وقتی مقدار واقعاً تغییر کرده باشد تا لاگ/اعلان تکراری ساخته نشود.)
     if ($id) {
@@ -760,6 +802,9 @@ try {
 
     header('Content-Type: application/json; charset=utf-8');
     $response = ['success' => true, 'id' => $caseId];
+    if (!empty($attachedUploads)) {
+        $response['attached'] = $attachedUploads;
+    }
     if (!$id && $submitToken !== '') {
         $response['submit_token'] = $submitToken;   // مصرف‌شده — کلاینت دیگر نباید دوباره بفرستد
     }

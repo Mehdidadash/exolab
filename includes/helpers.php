@@ -516,6 +516,78 @@ function sanitizeRelPath(?string $path, int $maxLen = 480): ?string {
  * برای ساختِ درخت در نمایش فایل‌ها استفاده می‌شود.
  * خروجی: ['root' => 'اسکن فک بالا', 'rest' => 'تصاویر/a.png'] یا null.
  */
+/**
+ * کلید پوشهٔ منطقی یک فایل از روی rel_path (برای یکتاسازی نام نمایشی در همان پوشه).
+ * null/خالی → ریشهٔ کیس؛ «پوشه/فایل.stl» → «پوشه»؛ مسیر تک‌بخشی → خودِ پوشه.
+ */
+function caseFileFolderScope(?string $relPath): string {
+    $rel = sanitizeRelPath($relPath);
+    if ($rel === null || $rel === '') return '';
+    if (strpos($rel, '/') !== false) {
+        $dir = dirname($rel);
+        return ($dir === '.' || $dir === '/') ? '' : trim($dir, '/');
+    }
+    return $rel;
+}
+
+/** نام پوشهٔ فیزیکی امن برای ذخیره روی دیسک (بر اساس مسیر منطقی؛ مسیرهای خیلی بلند → هش). */
+function caseUploadPhysicalDirFromPath(?string $dirPath): string {
+    $dir = sanitizeRelPath($dirPath);
+    if ($dir === null || $dir === '') return '';
+    $dir = trim(str_replace('\\', '/', $dir), '/');
+    if ($dir === '') return '';
+    if (mb_strlen($dir) > 120) {
+        return 'd_' . substr(sha1($dir), 0, 24);
+    }
+    return $dir;
+}
+
+/** زیرپوشهٔ فیزیکی یک فایل از روی rel_path (بدون نام فایل). */
+function caseFilePhysicalDir(?string $relPath): string {
+    $rel = sanitizeRelPath($relPath);
+    if ($rel === null || $rel === '') return '';
+    if (strpos($rel, '/') !== false) {
+        $dir = dirname($rel);
+        return ($dir === '.' || $dir === '/') ? '' : caseUploadPhysicalDirFromPath($dir);
+    }
+    return caseUploadPhysicalDirFromPath($rel);
+}
+
+/** نام ذخیره‌سازیِ نسبی (نسبت به پوشهٔ کیس/کاربر) شامل زیرپوشهٔ فیزیکی + نام ذخیره‌شده. */
+function storeNameInFolder(?string $relPath, string $safeStoredName): string {
+    $phys = caseFilePhysicalDir($relPath);
+    return ($phys !== '' ? $phys . '/' : '') . $safeStoredName;
+}
+
+/** ساخت پوشهٔ فیزیکیِ مقصد برای فایل کیس (نسبت به uploads) و برگرداندن مسیر کامل. */
+function ensureCaseFileFolderDir(int $caseId, ?string $relPath): string {
+    if ($caseId <= 0) return '';
+    $phys = caseFilePhysicalDir($relPath);
+    if ($phys === '') return '';
+    return ensure_uploads_dir('cases/' . $caseId . '/' . $phys);
+}
+
+/** ساخت پوشهٔ فیزیکیِ مقصد برای آپلود کتابخانه (نسبت به uploads/user). */
+function ensureUserUploadFolderDir(?string $relPath): string {
+    $phys = caseFilePhysicalDir($relPath);
+    if ($phys === '') return '';
+    return ensure_uploads_dir('user/' . $phys);
+}
+
+/** پاک‌کردن پوشه‌های خالی از یک مسیر به بالا تا stopDir (بی‌صدا). */
+function cleanupEmptyUploadDirs(string $dir, string $stopDir): void {
+    $stop = rtrim(str_replace('\\', '/', $stopDir), '/');
+    $cur  = rtrim(str_replace('\\', '/', $dir), '/');
+    if ($stop === '' || $cur === '') return;
+    $guard = 0;
+    while ($guard++ < 30 && $cur !== '' && $cur !== $stop && strpos($cur, $stop . '/') === 0) {
+        if (!@rmdir($cur)) break;
+        $parent = str_replace('\\', '/', dirname($cur));
+        if ($parent === $cur) break;
+        $cur = rtrim($parent, '/');
+    }
+}
+
 function relPathRoot(?string $relPath): ?array {
     $rel = sanitizeRelPath($relPath);
     if ($rel === null) {
@@ -897,13 +969,13 @@ function caseFilePrefixForUpload(int $caseId, ?string $fileType, ?string $folder
  * @param bool        $isInFolder آیا فایل داخل یک پوشهٔ آپلودشده است؟
  * @param string|null $folderName نام پوشهٔ ریشه (برای نام‌گذاری فایل‌های خام پوشه‌ای)
  */
-function caseFileDisplayName(int $caseId, string $fileName, ?string $fileType, bool $isInFolder = false, ?string $folderName = null): string
+function caseFileDisplayName(int $caseId, string $fileName, ?string $fileType, bool $isInFolder = false, ?string $folderName = null, ?string $relPath = null): string
 {
     $prefix = caseFilePrefixForUpload($caseId, $fileType, $folderName, $isInFolder);
     if ($prefix === '') {
-        return uniqueCaseFileName($caseId, $fileName);
+        return uniqueCaseFileName($caseId, $fileName, $relPath);
     }
-    return uniqueCaseFileName($caseId, addCaseFilePrefix(basename($fileName), $prefix));
+    return uniqueCaseFileName($caseId, addCaseFilePrefix(basename($fileName), $prefix), $relPath);
 }
 
 /**
@@ -1095,6 +1167,294 @@ function buildZipFromFiles(array $files, string $zipPath, array &$errors = []): 
 }
 
 /**
+ * فهرستِ واحدِ پسوندهای مجازِ آپلود (کیس/کتابخانه) — برای اعتبارسنجی و استخراج ZIP.
+ * ⚠️ اگر پسوندی به لیست اضافه شد، این آرایه هم باید هم‌گام شود.
+ */
+function uploadAllowedExtensions(): array {
+    return ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', 'mtl', '3mf', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp',
+        'rar', 'zip', 'pdf', 'matrix4', 'dentalproject', 'iftscan', 'constructioninfo', 'dcm', 'dicom',
+        'txt', 'xml', 'json', 'html', 'htm'];
+}
+
+/** MIME یک فایل بر اساس پسوند (برای ثبت در ستون mime بعد از استخراج ZIP). */
+function uploadMimeForExtension(string $ext): string {
+    $ext = strtolower($ext);
+    $map = [
+        'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif',
+        'webp' => 'image/webp', 'bmp' => 'image/bmp',
+        'stl' => 'model/stl', 'ply' => 'application/octet-stream', 'obj' => 'model/obj', 'mtl' => 'model/mtl',
+        'stp' => 'application/step', 'step' => 'application/step',
+        '3mf' => 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml',
+        'pdf' => 'application/pdf', 'zip' => 'application/zip', 'rar' => 'application/x-rar-compressed',
+        'txt' => 'text/plain; charset=utf-8', 'xml' => 'application/xml', 'json' => 'application/json; charset=utf-8',
+        'html' => 'text/html; charset=utf-8', 'htm' => 'text/html; charset=utf-8',
+        'dcm' => 'application/dicom', 'dicom' => 'application/dicom',
+    ];
+    return $map[$ext] ?? 'application/octet-stream';
+}
+
+/**
+ * نامِ پوشه‌ای که فایل ZIP با آن استخراج می‌شود: نام خودِ فایل ZIP بدون پسوند.
+ * فقط یک سگمنتِ امن (بدون / و \ و ..) برمی‌گردد.
+ */
+function zipFolderBaseName(string $zipOriginalName): string {
+    $name = trim((string) $zipOriginalName);
+    if (strtolower((string) pathinfo($name, PATHINFO_EXTENSION)) === 'zip') {
+        $name = (string) pathinfo($name, PATHINFO_FILENAME);
+    }
+    $safe = sanitizeRelPath($name);
+    if ($safe === null || $safe === '') {
+        return 'zip';
+    }
+    $root = explode('/', $safe)[0];
+    if (mb_strlen($root) > 100) {
+        $root = mb_substr($root, 0, 100);
+    }
+    return $root !== '' ? $root : 'zip';
+}
+
+/**
+ * یک مسیرِ پوشهٔ یکتا برای استخراج ZIP می‌سازد (اگر پوشهٔ هم‌نام وجود داشته باشد
+ * پسوند «(2)» و … اضافه می‌شود تا فایل‌ها با پوشهٔ قبلی قاطی نشوند).
+ *
+ * @param string $table  نام جدول (داخلی: case_files یا user_uploads)
+ * @param string $scopeSql شرطِ دامنه (مثلاً case_id = ?)
+ * @param array  $scopeParams پارامترهای شرط دامنه
+ */
+function uniqueZipFolderPrefix(PDO $pdo, string $table, string $scopeSql, array $scopeParams, string $parentPath, string $base): string {
+    $allowedTables = ['case_files', 'user_uploads'];
+    if (!in_array($table, $allowedTables, true)) {
+        $table = 'case_files';
+    }
+    $parent = trim($parentPath, '/');
+    $i = 1;
+    while ($i <= 200) {
+        $name = ($i === 1) ? $base : ($base . ' (' . $i . ')');
+        $candidate = ($parent === '') ? $name : ($parent . '/' . $name);
+        $st = $pdo->prepare('SELECT 1 FROM `' . $table . '` WHERE ' . $scopeSql . ' AND (rel_path = ? OR rel_path LIKE ?) LIMIT 1');
+        $st->execute(array_merge($scopeParams, [$candidate, $candidate . '/%']));
+        if (!$st->fetchColumn()) {
+            return $candidate;
+        }
+        $i++;
+    }
+    return ($parent === '') ? $base : ($parent . '/' . $base);
+}
+
+/**
+ * استخراج امنِ یک فایل ZIP روی دیسک: هر عضو (با پسوند مجاز) با نامِ تصادفیِ تخت در
+ * $destDir ذخیره می‌شود و مسیرِ نسبیِ نمایشیِ آن داخل پوشهٔ $folderPrefix برمی‌گردد.
+ *
+ * محافظت‌ها: ZIP-Slip (sanitizeRelPath)، حذف فایل‌های سیستمی (__MACOSX، .DS_Store…)،
+ * سقف تعداد فایل (uploadFolderMaxFiles) و سقف حجمِ استخراج‌شده (۱ گیگابایت).
+ *
+ * @return array<int, array{stored:string, original_name:string, rel_path:string, size:int, ext:string, mime:string}>
+ */
+function extractZipToFolderEntries(string $zipPath, string $folderPrefix, string $destDir, array $allowedExts, array &$errors = []): array {
+    $out = [];
+    if (!class_exists('ZipArchive')) {
+        $errors[] = 'zip_unsupported';
+        return $out;
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($zipPath) !== true) {
+        $errors[] = 'zip_open_failed';
+        return $out;
+    }
+    if (!is_dir($destDir)) {
+        @mkdir($destDir, 0775, true);
+    }
+    $maxFiles = uploadFolderMaxFiles();
+    $maxBytes = 1024 * 1024 * 1024; // ۱ گیگابایت سقف حجم خام
+    $totalBytes = 0;
+    $folderPrefix = trim(str_replace('\\', '/', $folderPrefix), '/');
+
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $entryName = $zip->getNameIndex($i);
+        if ($entryName === false) {
+            continue;
+        }
+        $entryName = str_replace('\\', '/', (string) $entryName);
+        if ($entryName === '' || substr($entryName, -1) === '/') {
+            continue; // پوشه
+        }
+        if (strpos($entryName, '__MACOSX/') === 0) {
+            continue;
+        }
+        $baseRaw = basename($entryName);
+        if ($baseRaw === '' || $baseRaw[0] === '.' || in_array(strtolower($baseRaw), ['_thumbs.db', 'thumbs.db', 'desktop.ini'], true)) {
+            continue;
+        }
+        $safeRel = sanitizeRelPath($entryName);
+        if ($safeRel === null || $safeRel === '') {
+            continue;
+        }
+        $ext = strtolower((string) pathinfo($safeRel, PATHINFO_EXTENSION));
+        if ($ext === '' || !in_array($ext, $allowedExts, true)) {
+            continue;
+        }
+        if (count($out) >= $maxFiles) {
+            $errors[] = 'zip_too_many_files';
+            break;
+        }
+        $stat = $zip->statIndex($i);
+        $expected = (int) ($stat['size'] ?? 0);
+        if ($totalBytes + $expected > $maxBytes) {
+            $errors[] = 'zip_too_large';
+            break;
+        }
+        $relPath = ($folderPrefix !== '') ? ($folderPrefix . '/' . $safeRel) : $safeRel;
+        if (mb_strlen($relPath) > 480) {
+            $errors[] = 'zip_path_too_long';
+            continue;
+        }
+        // پوشهٔ فیزیکی واقعی متناظر با مسیر نسبیِ فایل ساخته می‌شود تا نام‌های
+        // یکسان در پوشه‌های مختلف با هم تداخل نداشته باشند.
+        $physicalDir = caseFilePhysicalDir($relPath);
+        $targetDir = rtrim($destDir, '/\\');
+        if ($physicalDir !== '') {
+            $targetDir .= DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $physicalDir);
+            if (!is_dir($targetDir)) @mkdir($targetDir, 0775, true);
+        }
+        $safe = bin2hex(random_bytes(8)) . '.' . $ext;
+        $destFile = $targetDir . DIRECTORY_SEPARATOR . $safe;
+        $storedRelPath = ($physicalDir !== '' ? $physicalDir . '/' : '') . $safe;
+        $written = 0;
+        $ok = false;
+        $in = $zip->getStream($entryName);
+        if ($in !== false) {
+            $fh = @fopen($destFile, 'wb');
+            if ($fh) {
+                while (!feof($in)) {
+                    $chunk = fread($in, 65536);
+                    if ($chunk === false) break;
+                    if ($chunk === '') continue;
+                    $written += strlen($chunk);
+                    if ($totalBytes + $written > $maxBytes) {
+                        $errors[] = 'zip_too_large';
+                        break 2;
+                    }
+                    fwrite($fh, $chunk);
+                }
+                fclose($fh);
+                $ok = true;
+            }
+            fclose($in);
+        } else {
+            // پشتیبان برای ZIPهایی که getStream روی‌شان کار نمی‌کند
+            $data = $zip->getFromIndex($i);
+            if ($data !== false) {
+                $written = strlen($data);
+                if ($totalBytes + $written <= $maxBytes && file_put_contents($destFile, $data) !== false) {
+                    $ok = true;
+                }
+            }
+        }
+        if (!$ok) {
+            @unlink($destFile);
+            continue;
+        }
+        @chmod($destFile, 0644);
+        $totalBytes += $written;
+        $out[] = [
+            'stored'        => $storedRelPath,
+            'original_name' => basename($safeRel),
+            'rel_path'      => $relPath,
+            'size'          => $written,
+            'ext'           => $ext,
+            'mime'          => uploadMimeForExtension($ext),
+        ];
+    }
+    $zip->close();
+    return $out;
+}
+
+/**
+ * فایل ZIP آپلودشدهٔ «کیس» را داخل پوشه‌ای هم‌نام (بدون پسوند zip) استخراج می‌کند و
+ * ردیف‌های case_files را می‌سازد. خودِ ZIP ذخیره نمی‌شود (فقط tmp موقت استفاده می‌شود).
+ *
+ * @param string|null $relPathHint مسیر نسبیِ ارسالیِ همین فایل ZIP (برای تشخیص پوشهٔ مقصد)
+ * @return array{extracted:int, folder:string, errors:array, ids:array}
+ */
+function storeCaseZipAsFolder(int $caseId, string $zipPath, string $zipOriginalName, string $uploadDir, ?string $fileType, ?string $description, int $uploaderId, ?string $relPathHint = null): array {
+    $parent = '';
+    $hint = sanitizeRelPath($relPathHint);
+    if ($hint !== null && $hint !== '') {
+        if (strtolower((string) pathinfo($hint, PATHINFO_EXTENSION)) === 'zip') {
+            $hint = str_replace('\\', '/', $hint);
+            $slash = strrpos($hint, '/');
+            $parent = ($slash !== false) ? substr($hint, 0, $slash) : '';
+        } else {
+            $parent = $hint; // پوشهٔ مقصد انتخاب‌شده در فرم
+        }
+    }
+    $base = zipFolderBaseName($zipOriginalName);
+    $errors = [];
+    $folderPrefix = uniqueZipFolderPrefix(db(), 'case_files', 'case_id = ?', [$caseId], $parent, $base);
+    $entries = extractZipToFolderEntries($zipPath, $folderPrefix, $uploadDir, uploadAllowedExtensions(), $errors);
+    if (empty($entries)) {
+        return ['extracted' => 0, 'folder' => $folderPrefix, 'errors' => $errors, 'ids' => []];
+    }
+    $ins = db()->prepare(
+        'INSERT INTO case_files (case_id, filename, original_name, rel_path, description, file_type, mime, size, uploader_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())'
+    );
+    $ids = [];
+    foreach ($entries as $e) {
+        try {
+            $ins->execute([$caseId, $e['stored'], $e['original_name'], $e['rel_path'], $description, $fileType, $e['mime'], $e['size'], $uploaderId]);
+            $ids[] = (int) db()->lastInsertId();
+        } catch (\Throwable $ex) {
+            @unlink(rtrim($uploadDir, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $e['stored']));
+            $errors[] = 'db_insert_error';
+        }
+    }
+    return ['extracted' => count($ids), 'folder' => $folderPrefix, 'errors' => $errors, 'ids' => $ids];
+}
+
+/**
+ * فایل ZIP آپلودشده در «کتابخانهٔ فایل‌ها» (user_uploads) را داخل پوشه‌ای هم‌نام
+ * استخراج می‌کند و ردیف‌ها را می‌سازد. خودِ ZIP ذخیره نمی‌شود.
+ *
+ * @return array{extracted:int, folder:string, errors:array, ids:array}
+ */
+function storeUserZipAsFolder(int $userId, ?int $caseId, string $zipPath, string $zipOriginalName, string $uploadDir, ?string $fileType, ?string $description, ?string $relPathHint = null): array {
+    $parent = '';
+    $hint = sanitizeRelPath($relPathHint);
+    if ($hint !== null && $hint !== '') {
+        if (strtolower((string) pathinfo($hint, PATHINFO_EXTENSION)) === 'zip') {
+            $hint = str_replace('\\', '/', $hint);
+            $slash = strrpos($hint, '/');
+            $parent = ($slash !== false) ? substr($hint, 0, $slash) : '';
+        } else {
+            $parent = $hint;
+        }
+    }
+    $base = zipFolderBaseName($zipOriginalName);
+    $errors = [];
+    $folderPrefix = uniqueZipFolderPrefix(db(), 'user_uploads', 'user_id = ?', [$userId], $parent, $base);
+    $entries = extractZipToFolderEntries($zipPath, $folderPrefix, $uploadDir, uploadAllowedExtensions(), $errors);
+    if (empty($entries)) {
+        return ['extracted' => 0, 'folder' => $folderPrefix, 'errors' => $errors, 'ids' => []];
+    }
+    $ins = db()->prepare(
+        'INSERT INTO user_uploads (user_id, case_id, filename, original_name, rel_path, description, file_type, mime, size, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())'
+    );
+    $ids = [];
+    foreach ($entries as $e) {
+        try {
+            $ins->execute([$userId, $caseId, $e['stored'], $e['original_name'], $e['rel_path'], $description, $fileType, $e['mime'], $e['size']]);
+            $ids[] = (int) db()->lastInsertId();
+        } catch (\Throwable $ex) {
+            @unlink(rtrim($uploadDir, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $e['stored']));
+            $errors[] = 'db_insert_error';
+        }
+    }
+    return ['extracted' => count($ids), 'folder' => $folderPrefix, 'errors' => $errors, 'ids' => $ids];
+}
+
+/**
  * پیام فارسیِ قابل‌فهم برای کدهای خطای آپلود (فایل‌های کیس / آپلودهای کاربر).
  * کدها در upload_case_files.php ساخته می‌شوند: upload_error_{idx}_{phpCode} و …
  */
@@ -1130,6 +1490,10 @@ function uploadErrorLabel(string $code): string {
         'zip_open_failed'   => 'ساخت فایل ZIP ناموفق بود؛ بدون ZIP دوباره تلاش کنید.',
         'zip_failed'        => 'بستهٔ ZIP ساخته نشد (احتمالاً حجم/دسترسی)؛ بدون ZIP دوباره تلاش کنید.',
         'no_compressible_files' => 'هیچ فایلِ مجازی برای بسته‌بندی پیدا نشد؛ فقط پوشه‌های خالی انتخاب شده‌اند.',
+        'zip_unsupported'   => 'افزونهٔ ZIP روی سرور فعال نیست؛ فایل ZIP بدون استخراج ذخیره شد.',
+        'zip_too_many_files' => 'تعداد فایل‌های داخل ZIP از حد مجاز (' . toPersianDigits((string) uploadFolderMaxFiles()) . ') بیشتر است؛ بخشی از فایل‌ها استخراج نشدند.',
+        'zip_too_large'     => 'حجم استخراج‌شدهٔ ZIP از حد مجاز (۱ گیگابایت) بیشتر است؛ بخشی از فایل‌ها استخراج نشدند.',
+        'zip_path_too_long' => 'مسیر یکی از فایل‌های داخل ZIP بیش از حد طولانی است و استخراج نشد.',
         default             => 'خطا: ' . $code,
     };
 }
@@ -1230,6 +1594,21 @@ function formatElapsedTime($datetime) {
         return toPersianDigits((string) $mins) . ' دقیقه پیش';
     }
     return 'لحظاتی پیش';
+}
+
+/** مدت‌زمان به فارسی برای نمایش میزان تأخیر (مثلاً «۲ روز و ۳ ساعت»). */
+function formatDurationFa(int $seconds): string {
+    $seconds = max(0, $seconds);
+    if ($seconds <= 0) return '۰';
+    $days  = intdiv($seconds, 86400);
+    $hours = intdiv($seconds % 86400, 3600);
+    $mins  = intdiv($seconds % 3600, 60);
+    $parts = [];
+    if ($days > 0) $parts[] = toPersianDigits((string) $days) . ' روز';
+    if ($hours > 0) $parts[] = toPersianDigits((string) $hours) . ' ساعت';
+    if ($days === 0 && $mins > 0) $parts[] = toPersianDigits((string) $mins) . ' دقیقه';
+    if (empty($parts)) return 'کمتر از یک دقیقه';
+    return implode(' و ', $parts);
 }
 
 /**

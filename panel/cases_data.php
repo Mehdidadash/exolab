@@ -155,6 +155,12 @@ if (isset($_GET['cast_requested']) && trim((string) $_GET['cast_requested']) !==
 if (!empty($_GET['urgent'])) {
     $whereClauses[] = 'c.is_urgent = 1';
 }
+// فیلتر «وضعیت اسکن شد یا غیرعادی»: کیس‌هایی با وضعیت «اسکن شد» یا وضعیت‌های غیرعادی
+// (is_abnormal = 1 یا sort_order > 30 — همان قاعدهٔ notifyCaseStatusChangeParticipants).
+if (!empty($_GET['scan_abnormal'])) {
+    $whereClauses[] = "(c.status_id = (SELECT id FROM case_statuses WHERE name = 'اسکن شد' LIMIT 1)
+                        OR COALESCE(cs.sort_order, 0) > 30 OR COALESCE(cs.is_abnormal, 0) = 1)";
+}
 // Filter by shade
 if (isset($_GET['shade']) && trim((string) $_GET['shade']) !== '') {
     $whereClauses[] = 'c.shade LIKE ?';
@@ -247,7 +253,13 @@ $dataSql = "SELECT c.*, u.full_name AS doctor_name, p.title AS service_title, p.
         COALESCE(ald.al_up_done, 0) AS al_up_done,
         COALESCE(ald.al_lo_done, 0) AS al_lo_done,
         COALESCE(ald.al_deliv_count, 0) AS al_deliv_count,
-        COALESCE(ald.al_deliv_amount, 0) AS al_deliv_amount
+        COALESCE(ald.al_deliv_amount, 0) AS al_deliv_amount,
+        (SELECT MIN(cf_r.created_at) FROM case_files cf_r WHERE cf_r.case_id = c.id AND cf_r.file_type = 'raw_scan') AS first_raw_at,
+        (SELECT MIN(cf_n.created_at) FROM case_files cf_n WHERE cf_n.case_id = c.id AND (cf_n.file_type IS NULL OR cf_n.file_type NOT IN ('final_design','design_html'))) AS first_non_design_at,
+        (SELECT MAX(rs.started_at) FROM case_design_timer_resets rs WHERE rs.case_id = c.id) AS design_cycle_start,
+        (SELECT rsh.hours_override FROM case_design_timer_resets rsh WHERE rsh.case_id = c.id ORDER BY rsh.started_at DESC, rsh.id DESC LIMIT 1) AS design_cycle_hours,
+        (SELECT MIN(cf_d.created_at) FROM case_files cf_d WHERE cf_d.case_id = c.id AND cf_d.file_type IN ('final_design','design_html') AND cf_d.created_at >= COALESCE((SELECT MAX(rs2.started_at) FROM case_design_timer_resets rs2 WHERE rs2.case_id = c.id), '1970-01-01 00:00:00')) AS first_design_at,
+        (SELECT MIN(cov.uploaded_at) FROM case_design_coverages cov WHERE cov.case_id = c.id AND cov.uploaded_at >= COALESCE((SELECT MAX(rs3.started_at) FROM case_design_timer_resets rs3 WHERE rs3.case_id = c.id), '1970-01-01 00:00:00')) AS first_coverage_at
     FROM cases c
     LEFT JOIN users u ON c.doctor_id = u.id
     LEFT JOIN site_prices p ON c.service_id = p.id
@@ -272,6 +284,53 @@ if (!$clientAll) {
 $stmt = $db->prepare($dataSql);
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
+
+// ── محاسبهٔ مهلت طراحی برای هر ردیف + فیلتر «عقب‌مانده‌های طراحی» ──
+// مهلت: ۴۸ ساعت برای ≤۱۰ واحد، ۷۲ ساعت برای >۱۰ واحد، با پنجرهٔ کاری ۷ تا ۱۶ و
+// حساب‌نکردن جمعه/تعطیلات (case_holidays).
+$holidaySet = function_exists('getCaseHolidaySet') ? getCaseHolidaySet() : [];
+$onlyOverdue = !empty($_GET['overdue']);
+$rowsWithTiming = [];
+foreach ($rows as $r) {
+    $cycleStart = !empty($r['design_cycle_start']) ? (string) $r['design_cycle_start'] : null;
+    $cycleHours = !empty($r['design_cycle_hours']) ? (int) $r['design_cycle_hours'] : null;
+    $rawAt = $cycleStart ?: ($r['first_raw_at'] ?: ($r['first_non_design_at'] ?: null));
+    $designCandidates = [];
+    if (!empty($r['first_design_at']) && ($cycleStart === null || $r['first_design_at'] >= $cycleStart)) {
+        $designCandidates[] = (string) $r['first_design_at'];
+    }
+    if (!empty($r['first_coverage_at']) && ($cycleStart === null || $r['first_coverage_at'] >= $cycleStart)) {
+        $designCandidates[] = (string) $r['first_coverage_at'];
+    }
+    $designAt = !empty($designCandidates) ? min($designCandidates) : null;
+    $timing = $rawAt
+        ? designDeadlineForRawUpload((string) $rawAt, (int) ($r['quantity'] ?? 1), $designAt ? (string) $designAt : null, $holidaySet, null, $cycleHours)
+        : null;
+    if ($timing && !empty($r['design_delay_waived_at'])) {
+        $timing['delay_waived'] = true;
+        $timing['overdue'] = false;
+        if ($timing['state'] === 'overdue') $timing['state'] = 'pending';
+        if ($timing['state'] === 'done_late') $timing['state'] = 'done_on_time';
+        $timing['remaining_hours'] = 0;
+    }
+    if ($timing && !empty($r['design_timer_stopped_at'])) {
+        $timing['stopped'] = true;
+        $timing['stop_reason'] = (string) ($r['design_timer_stop_reason'] ?? '');
+        $timing['stop_note'] = (string) ($r['design_timer_stop_note'] ?? '');
+        if (empty($timing['completed'])) {
+            $timing['overdue'] = false;
+            $timing['state'] = 'stopped';
+            $timing['remaining_hours'] = 0;
+        }
+    }
+    $r['_design_timing'] = $timing;
+    if ($onlyOverdue && (empty($timing) || empty($timing['overdue']))) continue;
+    $rowsWithTiming[] = $r;
+}
+$rows = $rowsWithTiming;
+if ($onlyOverdue) {
+    $recordsFiltered = count($rows);
+}
 
 $data = [];
 
@@ -485,7 +544,15 @@ foreach ($rows as $r) {
         (int) ($r['al_deliv_count'] ?? 0),        // 27: تعداد بارهای تحویل
         (float) ($r['al_deliv_amount'] ?? 0),     // 28: مبلغ تحویل‌شده
         (int) ($r['aligner_upper_stages'] ?? 0),  // 29: تعداد کل مراحل فک بالا
-        (int) ($r['aligner_lower_stages'] ?? 0)   // 30: تعداد کل مراحل فک پایین
+        (int) ($r['aligner_lower_stages'] ?? 0),  // 30: تعداد کل مراحل فک پایین
+        ($r['_design_timing'] ?? null) ? (string) $r['_design_timing']['deadline'] : '',          // 31: مهلت طراحی
+        ($r['_design_timing'] ?? null) && !empty($r['_design_timing']['overdue']) ? 1 : 0,         // 32: عقب‌مانده طراحی
+        ($r['_design_timing'] ?? null) ? (string) $r['_design_timing']['state'] : '',              // 33: وضعیت زمان طراحی
+        ($r['_design_timing'] ?? null) ? (int) round((float) ($r['_design_timing']['remaining_hours'] ?? 0)) : '', // 34: ساعت باقی‌مانده
+        (int) ($r['status_id'] ?? 0),                                                               // 35: شناسهٔ وضعیت کیس
+        ($r['_design_timing'] ?? null) ? (string) ($r['_design_timing']['raw_at'] ?? '') : '',     // 36: زمان اولین فایل خام
+        ($r['_design_timing'] ?? null) ? (string) ($r['_design_timing']['design_at'] ?? '') : '',  // 37: زمان اولین طراحی نهایی
+        ($r['_design_timing'] ?? null) ? (int) ($r['_design_timing']['required_hours'] ?? 0) : 0   // 38: مهلت لازم (۴۸/۷۲)
     ];
 }
 

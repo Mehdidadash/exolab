@@ -15,25 +15,25 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $user   = current_user();
 $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
-$scopeAll = !empty($_POST['all']) && (is_admin() || $user['role'] === 'designer');
+$scopeAll = !empty($_POST['all']) && (is_admin() || ($user['role'] ?? '') === 'designer');
+$scopeUser = !empty($_POST['user']) ? (int) $_POST['user'] : 0;
 
-if ($folder === null) {
-    header('Location: uploads.php?error=invalid_folder');
-    exit;
-}
-$root = relPathRoot($folder)['root'] ?? null;
-if ($root === null) {
+if ($folder === null || $folder === '') {
     header('Location: uploads.php?error=invalid_folder');
     exit;
 }
 
-// ─── فایل‌های این پوشه (و زیرپوشه‌هایش) ───
+// ─── فایل‌های این پوشه (و زیرپوشه‌هایش) — پشتیبانی از زیرپوشه با مسیر کامل ───
 $sql = 'SELECT id, user_id, filename FROM user_uploads WHERE (rel_path = ? OR rel_path LIKE ?)';
-$params = [$root, $root . '/%'];
+$params = [$folder, $folder . '/%'];
 if (!$scopeAll) {
     // حالت «فایل‌های من» → فقط آپلودهای خود کاربر کاندید حذف‌اند
     $sql .= ' AND user_id = ?';
     $params[] = (int) $user['id'];
+} elseif ($scopeUser > 0) {
+    // کتابخانهٔ مشترک: فقط پوشهٔ همان آپلودکننده (سگمنت گروه)
+    $sql .= ' AND user_id = ?';
+    $params[] = $scopeUser;
 }
 $st = db()->prepare($sql);
 $st->execute($params);

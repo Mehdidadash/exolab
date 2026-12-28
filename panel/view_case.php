@@ -594,6 +594,15 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                 if ((int) $alRow['id'] === $alEditId) { $alEdit = $alRow; break; }
             }
         }
+
+        // وضعیت مراحل ساخت الاینر (ارسال به ساخت / وکیوم / تحویل شد / تکرار ساخت)
+        $alStageOptions = alignerStageStatusOptions();
+        $alStageGroups = getCaseAlignerStageStatusGroups((int) $case['id']);
+        $alStageJawLabels = ['upper' => 'فک بالا', 'lower' => 'فک پایین', 'both' => 'هر دو فک'];
+        $alStageJawChoices = [];
+        if ($alignerJawUpper) $alStageJawChoices['upper'] = 'فک بالا';
+        if ($alignerJawLower) $alStageJawChoices['lower'] = 'فک پایین';
+        if ($alignerJawUpper && $alignerJawLower) $alStageJawChoices['both'] = 'هر دو فک';
         ?>
         <div class="form-card" id="aligner" style="margin-top:18px; border:1px solid #ddd6fe; background:#faf5ff;">
             <h3 style="margin:0 0 8px; color:#5b21b6;">🦷 مراحل الاینر شفاف</h3>
@@ -635,6 +644,125 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                     تحویل‌ها: <strong><?= toPersianDigits((string) $alignerTotals['count']) ?></strong> بار —
                     مبلغ تحویل‌ها: <strong><?= formatAmountToman($alignerTotals['amount']) ?></strong> تومان
                 </div>
+            </div>
+
+            <?php // ── وضعیت مراحل ساخت (ارسال به ساخت / ارسال به وکیوم / تحویل شد / تکرار ساخت) ── ?>
+            <div id="aligner-stage-status" style="background:#fff; border:1px solid #ddd6fe; border-radius:10px; padding:12px; margin-bottom:14px;">
+                <h4 style="margin:0 0 8px; color:#5b21b6;">🧩 وضعیت مراحل ساخت</h4>
+                <?php if (empty($alStageGroups)): ?>
+                    <p class="empty" style="margin:0 0 10px;">هنوز وضعیتی برای مراحل ساخت ثبت نشده است.</p>
+                <?php else: ?>
+                    <div style="overflow-x:auto; margin-bottom:10px;">
+                        <table style="width:100%; border-collapse:collapse; font-size:.86rem;">
+                            <thead>
+                                <tr style="background:#f5f3ff; color:#4c1d95;">
+                                    <th style="padding:6px 8px; border:1px solid #e9e5f5;">فک</th>
+                                    <th style="padding:6px 8px; border:1px solid #e9e5f5;">مرحله‌ها</th>
+                                    <th style="padding:6px 8px; border:1px solid #e9e5f5;">وضعیت</th>
+                                    <th style="padding:6px 8px; border:1px solid #e9e5f5;">توضیح</th>
+                                    <th style="padding:6px 8px; border:1px solid #e9e5f5;">آخرین تغییر</th>
+                                    <?php if ($canEditAligner): ?><th style="padding:6px 8px; border:1px solid #e9e5f5;">ویرایش</th><th style="padding:6px 8px; border:1px solid #e9e5f5;"></th><?php endif; ?>
+                                </tr>
+                            </thead>
+                            <tbody>
+                            <?php foreach ($alStageGroups as $grp):
+                                $gJaw = (string) $grp['jaw'];
+                                $gFrom = (int) $grp['from'];
+                                $gTo = (int) $grp['to'];
+                                $gStatus = (string) $grp['status'];
+                                $gOpt = $alStageOptions[$gStatus] ?? ['label' => $gStatus, 'icon' => '•', 'color' => '#334155', 'bg' => '#f1f5f9', 'border' => '#e2e8f0'];
+                                $gStageTxt = ($gFrom === $gTo)
+                                    ? 'مرحله ' . toPersianDigits((string) $gFrom)
+                                    : 'مراحل ' . toPersianDigits((string) $gFrom) . ' تا ' . toPersianDigits((string) $gTo);
+                            ?>
+                                <tr>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center; font-weight:700;"><?= htmlspecialchars($alStageJawLabels[$gJaw] ?? $gJaw) ?></td>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center;"><?= $gStageTxt ?></td>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center;">
+                                        <span style="display:inline-block; background:<?= htmlspecialchars($gOpt['bg'], ENT_QUOTES) ?>; color:<?= htmlspecialchars($gOpt['color'], ENT_QUOTES) ?>; border:1px solid <?= htmlspecialchars($gOpt['border'], ENT_QUOTES) ?>; border-radius:999px; padding:2px 10px; font-weight:700; font-size:.8rem;">
+                                            <?= htmlspecialchars($gOpt['icon'] . ' ' . $gOpt['label']) ?>
+                                        </span>
+                                    </td>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; font-size:.82rem; color:#475569;"><?= htmlspecialchars((string) $grp['note']) ?></td>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; font-size:.78rem; color:#64748b; text-align:center; white-space:nowrap;">
+                                        <?= !empty($grp['updated_at']) ? htmlspecialchars(toJalaliDateTimeFormatted((string) $grp['updated_at'])) : '—' ?>
+                                        <?php if (!empty($grp['updated_by_name'])): ?><br><?= htmlspecialchars((string) $grp['updated_by_name']) ?><?php endif; ?>
+                                    </td>
+                                    <?php if ($canEditAligner): ?>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5;">
+                                        <form method="post" action="save_aligner_stage_status.php" style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin:0;">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                                            <input type="hidden" name="action" value="set">
+                                            <input type="hidden" name="jaw" value="<?= htmlspecialchars($gJaw, ENT_QUOTES) ?>">
+                                            <input type="hidden" name="from" value="<?= $gFrom ?>">
+                                            <input type="hidden" name="to" value="<?= $gTo ?>">
+                                            <select name="status" required style="padding:3px 6px; font-size:.78rem; border:1px solid #cbd5e1; border-radius:6px;">
+                                                <?php foreach ($alStageOptions as $optKey => $optRow): ?>
+                                                    <option value="<?= htmlspecialchars($optKey, ENT_QUOTES) ?>" <?= $gStatus === $optKey ? 'selected' : '' ?>><?= htmlspecialchars($optRow['icon'] . ' ' . $optRow['label']) ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <input type="text" name="note" maxlength="250" value="<?= htmlspecialchars((string) $grp['note']) ?>" placeholder="توضیح" style="width:110px; padding:3px 6px; font-size:.78rem; border:1px solid #cbd5e1; border-radius:6px;">
+                                            <button class="btn" style="background:#7c3aed; color:#fff; padding:2px 8px; font-size:.76rem;">ذخیره</button>
+                                        </form>
+                                    </td>
+                                    <td style="padding:6px 8px; border:1px solid #e9e5f5; text-align:center;">
+                                        <form method="post" action="save_aligner_stage_status.php" onsubmit="return confirm('وضعیت این مراحل پاک شود؟');" style="margin:0;">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                                            <input type="hidden" name="action" value="clear">
+                                            <input type="hidden" name="jaw" value="<?= htmlspecialchars($gJaw, ENT_QUOTES) ?>">
+                                            <input type="hidden" name="from" value="<?= $gFrom ?>">
+                                            <input type="hidden" name="to" value="<?= $gTo ?>">
+                                            <button class="btn" style="background:#fee2e2; color:#991b1b; padding:2px 8px; font-size:.76rem;">🗑</button>
+                                        </form>
+                                    </td>
+                                    <?php endif; ?>
+                                </tr>
+                            <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ($canEditAligner && !empty($alStageJawChoices)): ?>
+                <form method="post" action="save_aligner_stage_status.php" style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; background:#faf5ff; border:1px dashed #c4b5fd; border-radius:8px; padding:10px; margin:0;">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                    <input type="hidden" name="action" value="set">
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">فک</label>
+                        <select name="jaw" required style="padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                            <?php foreach ($alStageJawChoices as $jk => $jl): ?>
+                                <option value="<?= htmlspecialchars($jk, ENT_QUOTES) ?>"><?= htmlspecialchars($jl) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">از مرحله</label>
+                        <input type="number" name="from" min="1" value="1" required style="width:80px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">تا مرحله</label>
+                        <input type="number" name="to" min="1" value="1" required style="width:80px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">وضعیت</label>
+                        <select name="status" required style="padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                            <?php foreach ($alStageOptions as $optKey => $optRow): ?>
+                                <option value="<?= htmlspecialchars($optKey, ENT_QUOTES) ?>"><?= htmlspecialchars($optRow['icon'] . ' ' . $optRow['label']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">توضیح (اختیاری)</label>
+                        <input type="text" name="note" maxlength="250" placeholder="مثلاً ارسال به لابراتوار" style="width:160px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    </div>
+                    <button class="btn" style="background:#7c3aed; color:#fff;">اعمال وضعیت</button>
+                </form>
+                <?php elseif ($canEditAligner && empty($alStageJawChoices)): ?>
+                    <p style="margin:0; font-size:.82rem; color:#92400e;">نوع فک‌های این کیس مشخص نیست (فک بالا/پایین). ابتدا در اطلاعات کیس نوع فک را مشخص کنید.</p>
+                <?php endif; ?>
             </div>
 
             <?php if ($canEditAligner && $alEdit): ?>
@@ -1310,60 +1438,354 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
         <h4>فایل‌ها</h4>
 
         <?php
-        // ── Scan-file timing / follow-up panel ──
-        // The designer must add design files within 48h of the first scan upload.
-        if (!empty($files)) {
-            $firstFile = $files[0];
-            $firstScanAt = $firstFile['created_at'] ?? null;
-            $nowTs = time();
-            $scanTs = $firstScanAt ? strtotime($firstScanAt) : 0;
-            $elapsedHours = $scanTs ? ($nowTs - $scanTs) / 3600 : null;
+        // ── کنترل زمان طراحی ──
+        // از زمان آپلود فایل خام (اسکن) تا آپلود طراحی نهایی؛ مهلت ۴۸ ساعت برای ≤۱۰ واحد
+        // و ۷۲ ساعت برای >۱۰ واحد، با شروع از پنجرهٔ کاری ۷ تا ۱۶ و حذف جمعه/تعطیلات.
+        $dtCycleStart = getCaseDesignCycleStart((int) $case['id']);
+        $dtCoverage = getCaseDesignCoverage((int) $case['id'], $dtCycleStart);
+        $dtCoverageAt = ($dtCoverage && !empty($dtCoverage['uploaded_at'])) ? (string) $dtCoverage['uploaded_at'] : null;
+        $dtResets = getCaseDesignTimerResets((int) $case['id'], 10);
+        $dtCycleHours = !empty($dtResets[0]['hours_override']) ? (int) $dtResets[0]['hours_override'] : null;
+        $dtDefaultHours = $dtCycleHours ?: (((int) ($case['quantity'] ?? 1) > 10) ? 72 : 48);
+        $dtFamilyIds = getCaseDesignFamilyIds((int) $case['id']);
+        $dtHasFamily = count($dtFamilyIds) > 1;
+        $dtFamilyFlag = $dtHasFamily ? getCaseDesignCoversFamilyFlag((int) $case['id']) : false;
+        $dtStopReasons = designTimerStopReasons();
+        $dtStopped = !empty($case['design_timer_stopped_at']);
+        $dtStopReason = (string) ($case['design_timer_stop_reason'] ?? '');
+        $dtStopNote = (string) ($case['design_timer_stop_note'] ?? '');
+        $dtStopReasonMeta = $dtStopReasons[$dtStopReason] ?? ['label' => 'توقف شده', 'icon' => '⏹', 'color' => '#334155', 'bg' => '#f1f5f9', 'border' => '#cbd5e1'];
+        $dtWaived = !empty($case['design_delay_waived_at']);
+        $dtWaiveAt = (string) ($case['design_delay_waived_at'] ?? '');
+        $dtWaiveNote = (string) ($case['design_delay_waived_note'] ?? '');
+        $dtTz = new DateTimeZone('Asia/Tehran');
+        $canResetDesignTimer = is_admin() || has_permission('edit_cases') || has_permission('update_case_status')
+            || has_permission('upload_design_files') || is_designer_user($user);
+        $dtCanStopTimer = $canResetDesignTimer || in_array($user['role'] ?? '', ['branch_admin','staff','secretary','technician','lab','outsource_lab','customer_lab','partner_lab'], true);
+        // پیام‌های کوتاه (کد در URL) تا آدرس صفحه طولانی و زشت نشود؛ پیام‌های قدیمی خام هم پشتیبانی می‌شوند.
+        $dtMsgRaw = trim((string) ($_GET['msg'] ?? ''));
+        $dtErrRaw = trim((string) ($_GET['error'] ?? ''));
+        $dtCoveredN = !empty($_GET['c']) ? (int) $_GET['c'] : 0;
+        $dtMsgMap = [
+            'family_on'         => 'تیک پوشش طراحی ثبت شد.',
+            'family_on_applied' => 'تیک ثبت شد و پوشش طراحی برای ' . toPersianDigits((string) $dtCoveredN) . ' کیس اعمال شد.',
+            'family_off'        => 'تیک پوشش طراحی برداشته شد.',
+            'timer_reset'       => 'تایمر جدید طراحی ثبت شد و مهلت آن اعمال شد.',
+            'timer_stopped'     => 'تایمر طراحی متوقف شد.',
+            'timer_resumed'     => 'تایمر طراحی دوباره فعال شد.',
+            'delay_waived'      => 'تأخیر طراحی این کیس صفر شد.',
+            'delay_restored'    => 'تأخیر طراحی این کیس برگشت داده شد.',
+        ];
+        $dtErrMap = [
+            'family_no_family'    => 'این کیس کیس اصلی یا زیرمجموعه‌ای ندارد.',
+            'family_failed'       => 'ذخیرهٔ تیک پوشش طراحی انجام نشد.',
+            'timer_reset_failed'  => 'ثبت تایمر جدید انجام نشد.',
+            'timer_start_missing' => 'فایل انتخاب‌شده در این کیس یافت نشد.',
+            'timer_start_design'  => 'نمی‌توان تایمر را از زمان فایل طراحی شروع کرد؛ یک فایل خام انتخاب کنید.',
+            'timer_hours'         => 'ساعت مهلت تایمر باید بین ۱ تا ۱۰۰۰ باشد.',
+            'timer_stop_failed'   => 'ثبت وضعیت توقف تایمر انجام نشد.',
+            'timer_stop_reason'   => 'دلیل توقف تایمر را انتخاب کنید.',
+            'delay_waive_failed'  => 'ثبت تغییر تأخیر انجام نشد.',
+        ];
+        $dtMsg = $dtMsgMap[$dtMsgRaw] ?? $dtMsgRaw;
+        $dtErr = $dtErrMap[$dtErrRaw] ?? $dtErrRaw;
+        $timingSource = caseFileDesignTimingFromRows($files, $dtCycleStart, $dtCoverageAt);
+        $designTiming = !empty($timingSource['raw_at'])
+            ? designDeadlineForRawUpload((string) $timingSource['raw_at'], (int) ($case['quantity'] ?? 1), $timingSource['design_at'], getCaseHolidaySet(), null, $dtCycleHours)
+            : null;
+        if ($designTiming && $dtWaived) {
+            $designTiming['delay_waived'] = true;
+            $designTiming['overdue'] = false;
+            if ($designTiming['state'] === 'overdue') $designTiming['state'] = 'pending';
+            if ($designTiming['state'] === 'done_late') $designTiming['state'] = 'done_on_time';
+            $designTiming['remaining_hours'] = 0;
+        }
+        if ($designTiming && $dtStopped) {
+            $designTiming['stopped'] = true;
+            if (empty($designTiming['completed'])) {
+                $designTiming['overdue'] = false;
+                $designTiming['state'] = 'stopped';
+                $designTiming['remaining_hours'] = 0;
+            }
+        }
+        if ($designTiming) {
+            $dtState = (string) ($designTiming['state'] ?? 'pending');
+            $dtOverdue = ($dtState === 'overdue');
+            $dtDone = !empty($designTiming['completed']);
+            $dtLate = !empty($designTiming['late']) && empty($designTiming['delay_waived']);
+            $dtHours = (int) ($designTiming['required_hours'] ?? 48);
+            $dtExtra = (int) ($designTiming['extra_holiday_days'] ?? 0);
+            $dtRawAt = (string) ($designTiming['raw_at'] ?? '');
+            $dtStart = (string) ($designTiming['effective_start'] ?? '');
+            $dtDeadline = (string) ($designTiming['deadline'] ?? '');
+            $dtDesignAt = $designTiming['design_at'] ?? null;
+            $dtElapsedH = (int) floor((float) ($designTiming['elapsed_hours'] ?? 0));
+            $dtElapsedTxt = ($dtElapsedH >= 24)
+                ? toPersianDigits((string) intdiv($dtElapsedH, 24)) . ' روز و ' . toPersianDigits((string) ($dtElapsedH % 24)) . ' ساعت'
+                : toPersianDigits((string) $dtElapsedH) . ' ساعت';
 
-            $designExts = ['stl', 'ply', 'xyz', 'stp', 'step', 'obj', '3mf'];
-            $hasDesignFile = false;
-            $designAt = null;
-            foreach ($files as $f) {
-                $ext = strtolower(pathinfo($f['filename'], PATHINFO_EXTENSION));
-                if (in_array($ext, $designExts, true)) {
-                    $hasDesignFile = true;
-                    $designAt = $f['created_at'] ?? null;
-                    break;
+            // میزان تأخیر واقعی (حتی برای کیس‌های تحویل‌شده یا تایمر متوقف‌شده) — مگر اینکه مدیر آن را صفر کرده باشد
+            $dtLateSec = 0;
+            if (empty($designTiming['delay_waived'])) {
+                if ($dtDone && !empty($designTiming['late']) && !empty($designTiming['design_at'])) {
+                    try {
+                        $dts = (new DateTimeImmutable((string) $designTiming['design_at'], $dtTz))->getTimestamp();
+                        $dtLateSec = max(0, $dts - (int) ($designTiming['deadline_ts'] ?? 0));
+                    } catch (Throwable $e) {}
+                } elseif ($dtStopped && !$dtDone && !empty($case['design_timer_stopped_at'])) {
+                    try {
+                        $sts = (new DateTimeImmutable((string) $case['design_timer_stopped_at'], $dtTz))->getTimestamp();
+                        if ($sts > (int) ($designTiming['deadline_ts'] ?? 0)) {
+                            $dtLateSec = $sts - (int) $designTiming['deadline_ts'];
+                        }
+                    } catch (Throwable $e) {}
                 }
             }
-            $isOverdue = $elapsedHours !== null && $elapsedHours > 48;
-            ?>
-            <div style="margin:12px 0; padding:12px 14px; border-radius:10px; border:1px solid <?= $hasDesignFile ? '#bbf7d0' : ($isOverdue ? '#fca5a5' : '#fde68a') ?>; background:<?= $hasDesignFile ? '#f0fdf4' : ($isOverdue ? '#fef2f2' : '#fffbeb') ?>;">
-                <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
-                    <div>
-                        <div style="font-size:0.78rem; color:#525252;">اولین فایل (اسکن) اضافه‌شده</div>
-                        <strong><?= $firstScanAt ? toJalaliDateTimeFormatted($firstScanAt) : '—' ?></strong>
-                        <div style="font-size:0.85rem; color:#525252; margin-top:2px;">
-                            <?= $scanTs ? 'مدت گذشته: <strong>' . htmlspecialchars(formatElapsedTime($firstScanAt)) . '</strong>' : '' ?>
-                        </div>
+
+            if ($dtDone && $dtLate) {
+                $dtBorder = '#fdba74'; $dtBg = '#fff7ed'; $dtColor = '#9a3412';
+                $dtTitle = '⏱ با تأخیر تحویل شد';
+            } elseif ($dtDone) {
+                $dtBorder = '#bbf7d0'; $dtBg = '#f0fdf4'; $dtColor = '#166534';
+                $dtTitle = '✓ طراحی نهایی در مهلت آپلود شد';
+            } elseif ($dtStopped) {
+                $dtBorder = '#cbd5e1'; $dtBg = '#f8fafc'; $dtColor = '#334155';
+                $dtTitle = '⏹ تایمر طراحی متوقف شده — ' . (string) ($dtStopReasonMeta['label'] ?? '');
+            } elseif ($dtOverdue) {
+                $dtBorder = '#fca5a5'; $dtBg = '#fef2f2'; $dtColor = '#b91c1c';
+                $dtTitle = '⏰ مهلت طراحی گذشته و طراحی نهایی هنوز نیامده';
+            } else {
+                $dtBorder = '#fde68a'; $dtBg = '#fffbeb'; $dtColor = '#b45309';
+                $dtTitle = '⏳ در انتظار طراحی نهایی';
+            }
+        ?>
+        <div id="design-timing" style="margin:12px 0; padding:12px 14px; border-radius:10px; border:1px solid <?= $dtBorder ?>; background:<?= $dtBg ?>;">
+            <?php if ($dtMsg !== ''): ?><div style="color:#166534; font-weight:700; margin-bottom:6px; font-size:.86rem;">✅ <?= htmlspecialchars($dtMsg) ?></div><?php endif; ?>
+            <?php if ($dtErr !== ''): ?><div style="color:#991b1b; font-weight:700; margin-bottom:6px; font-size:.86rem;">⚠️ <?= htmlspecialchars($dtErr) ?></div><?php endif; ?>
+            <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:flex-start;">
+                <div>
+                    <div style="font-size:0.78rem; color:#525252;">آپلود فایل خام (اسکن)</div>
+                    <strong><?= $dtRawAt !== '' ? toJalaliDateTimeFormatted($dtRawAt) : '—' ?></strong>
+                    <div style="font-size:0.8rem; color:#525252; margin-top:2px;">
+                        مدت گذشته: <strong><?= $dtElapsedTxt ?></strong>
                     </div>
-                    <div>
-                        <div style="font-size:0.78rem; color:#525252;">فایل طراحی</div>
-                        <?php if ($hasDesignFile): ?>
-                            <strong style="color:#15803d;">✓ اضافه شده</strong>
-                            <?php if ($designAt): ?><div style="font-size:0.8rem; color:#525252;"><?= toJalaliDateTimeFormatted($designAt) ?> (<?= htmlspecialchars(formatElapsedTime($designAt)) ?>)</div><?php endif; ?>
-                        <?php else: ?>
-                            <strong style="color:<?= $isOverdue ? '#b91c1c' : '#b45309' ?>;">هنوز اضافه نشده</strong>
-                        <?php endif; ?>
-                    </div>
-                    <?php if (!$hasDesignFile && $elapsedHours !== null): ?>
-                        <div style="flex:1; min-width:180px;">
-                            <?php if ($isOverdue): ?>
-                                <strong style="color:#b91c1c;">⚠️ بیش از ۴۸ ساعت گذشته — لطفاً پیگیری شود!</strong>
-                            <?php else: ?>
-                                <div style="font-size:0.85rem; color:#525252;">مهلت ۴۸ ساعته طراحی</div>
-                                <?php $remaining = 48 - $elapsedHours; ?>
-                                <strong style="color:#b45309;"><?= $remaining >= 1 ? toPersianDigits(floor($remaining)) . ' ساعت مانده' : 'کمتر از یک ساعت مانده' ?></strong>
-                            <?php endif; ?>
+                    <?php if ($dtStart !== '' && $dtStart !== $dtRawAt): ?>
+                        <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">
+                            شروع محاسبه (نزدیک‌ترین بازهٔ ۷ تا ۱۶): <?= htmlspecialchars(toJalaliDateTimeFormatted($dtStart)) ?>
                         </div>
                     <?php endif; ?>
                 </div>
+                <div>
+                    <div style="font-size:0.78rem; color:#525252;">مهلت طراحی (<?= toPersianDigits((string) $dtHours) ?> ساعته)</div>
+                    <strong style="color:<?= $dtColor ?>;"><?= $dtDeadline !== '' ? toJalaliDateTimeFormatted($dtDeadline) : '—' ?></strong>
+                    <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">
+                        <?= ((int) ($case['quantity'] ?? 1) > 10)
+                            ? 'بیش از ۱۰ واحد'
+                            : 'تا ۱۰ واحد' ?>
+                        <?php if ($dtExtra > 0): ?>
+                            — <?= toPersianDigits((string) $dtExtra) ?> روز تعطیل/جمعه در بازه
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div>
+                    <div style="font-size:0.78rem; color:#525252;">طراحی نهایی</div>
+                    <?php if ($dtDone): ?>
+                        <strong style="color:<?= $dtLate ? '#9a3412' : '#166534' ?>;"><?= $dtLate ? '⏱ با تأخیر' : '✓ در مهلت' ?></strong>
+                        <div style="font-size:0.8rem; color:#525252; margin-top:2px;"><?= $dtDesignAt ? htmlspecialchars(toJalaliDateTimeFormatted((string) $dtDesignAt)) : '—' ?></div>
+                    <?php else: ?>
+                        <strong style="color:<?= $dtStopped ? '#334155' : ($dtOverdue ? '#b91c1c' : '#b45309') ?>;"><?= $dtStopped ? '⏹ تایمر متوقف شده' : 'هنوز آپلود نشده' ?></strong>
+                    <?php endif; ?>
+                </div>
+                <div style="flex:1; min-width:180px;">
+                    <strong style="color:<?= $dtColor ?>;"><?= $dtTitle ?></strong>
+                    <?php if ($dtLateSec > 0): ?>
+                        <div style="font-size:0.84rem; color:#991b1b; margin-top:3px; font-weight:700;">
+                            میزان تأخیر طراحی: <?= htmlspecialchars(formatDurationFa((int) $dtLateSec)) ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if ($dtWaived): ?>
+                        <div style="font-size:0.8rem; color:#166534; margin-top:3px;">
+                            ✓ تأخیر طراحی توسط مدیر صفر شده است
+                            <?php if ($dtWaiveAt !== ''): ?> (<?= htmlspecialchars(toJalaliDateTimeFormatted($dtWaiveAt)) ?>)<?php endif; ?>
+                            <?php if ($dtWaiveNote !== ''): ?> — <?= htmlspecialchars($dtWaiveNote) ?><?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if ($dtStopped): ?>
+                        <div style="font-size:0.8rem; color:#475569; margin-top:2px;">
+                            توقف از <?= htmlspecialchars(toJalaliDateTimeFormatted((string) $case['design_timer_stopped_at'])) ?>
+                            <?php if ($dtStopNote !== ''): ?> — <?= htmlspecialchars($dtStopNote) ?><?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (!$dtDone && !$dtStopped): ?>
+                        <?php if ($dtOverdue): ?>
+                            <?php
+                            $dtDelaySec = max(0, time() - (int) ($designTiming['deadline_ts'] ?? 0));
+                            $dtDelayH = intdiv($dtDelaySec, 3600);
+                            $dtDelayTxt = ($dtDelayH >= 24)
+                                ? toPersianDigits((string) intdiv($dtDelayH, 24)) . ' روز و ' . toPersianDigits((string) ($dtDelayH % 24)) . ' ساعت'
+                                : toPersianDigits((string) $dtDelayH) . ' ساعت';
+                            ?>
+                            <div style="font-size:0.82rem; color:#991b1b; margin-top:2px;">
+                                تأخیر: <strong><?= $dtDelayTxt ?></strong> از مهلت
+                            </div>
+                        <?php else: ?>
+                            <div style="font-size:0.82rem; color:#525252; margin-top:2px;">
+                                <?php $remH = (float) ($designTiming['remaining_hours'] ?? 0); ?>
+                                <?= $remH >= 1
+                                    ? 'مانده: ' . toPersianDigits((string) floor($remH)) . ' ساعت'
+                                    : 'کمتر از یک ساعت مانده' ?>
+                            </div>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </div>
             </div>
+
+            <?php if ($dtCoverage): ?>
+                <div style="margin-top:10px; padding:6px 10px; background:#eef2ff; border:1px solid #c7d2fe; border-radius:8px; font-size:.82rem; color:#3730a3;">
+                    ✅ طراحی این کیس توسط فایل طراحی <a href="view_case.php?id=<?= (int) $dtCoverage['source_case_id'] ?>#design-timing">کیس #<?= (int) $dtCoverage['source_case_id'] ?><?= !empty($dtCoverage['source_patient_name']) ? ' — ' . htmlspecialchars((string) $dtCoverage['source_patient_name']) : '' ?></a>
+                    (<?= htmlspecialchars(toJalaliDateTimeFormatted((string) $dtCoverage['uploaded_at'])) ?>) پوشش داده شده است.
+                </div>
+            <?php endif; ?>
+
+            <?php if ($dtCycleStart): ?>
+                <div style="margin-top:8px; font-size:.8rem; color:#475569;">
+                    🔄 چرخهٔ جاری تایمر از <strong><?= htmlspecialchars(toJalaliDateTimeFormatted($dtCycleStart)) ?></strong> شروع شده است
+                    <?= !empty($dtResets[0]['note']) ? ' — ' . htmlspecialchars((string) $dtResets[0]['note']) : '' ?>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($canResetDesignTimer): ?>
+            <div style="margin-top:10px; padding-top:9px; border-top:1px dashed rgba(100,116,139,.35);">
+                <form method="post" action="reset_design_timer.php" style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin:0;">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                    <div class="form-group" style="margin:0; min-width:230px;">
+                        <label style="font-size:.78rem;">شروع تایمر جدید از</label>
+                        <select name="start_value" style="padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px; max-width:100%;">
+                            <option value="now">زمان فعلی (همین حالا)</option>
+                            <?php foreach ($files as $dtF):
+                                $dtFType = strtolower(trim((string) ($dtF['file_type'] ?? '')));
+                                if (in_array($dtFType, ['final_design', 'design_html'], true)) continue;
+                                $dtFCreated = trim((string) ($dtF['created_at'] ?? ''));
+                                if ($dtFCreated === '') continue;
+                            ?>
+                                <option value="file:<?= (int) $dtF['id'] ?>">
+                                    از فایل: <?= htmlspecialchars((string) (($dtF['original_name'] ?? '') ?: ($dtF['filename'] ?? ''))) ?> — <?= htmlspecialchars(toJalaliDateTimeFormatted($dtFCreated)) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                        <label style="font-size:.78rem;">مهلت تایمر (ساعت)</label>
+                        <input type="number" name="hours" min="1" max="1000" step="1" required value="<?= (int) $dtDefaultHours ?>"
+                               style="width:105px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;"
+                               title="تعداد ساعت مهلت برای این چرخهٔ تایمر؛ قابل ویرایش است">
+                    </div>
+                    <div class="form-group" style="margin:0; min-width:180px; flex:1;">
+                        <label style="font-size:.78rem;">توضیح (اختیاری)</label>
+                        <input type="text" name="note" maxlength="250" placeholder="مثلاً تست و اصلاح مجدد" style="width:100%; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    </div>
+                    <button class="btn" style="background:#6d28d9; color:#fff;" title="تایمر جدید برای مراحل/اصلاحات مجدد طراحی">🔄 تایمر جدید / شروع مجدد</button>
+                </form>
+                <?php if (!empty($dtResets)): ?>
+                <details style="margin-top:6px;">
+                    <summary style="cursor:pointer; font-size:.78rem; color:#64748b;">تاریخچهٔ ریست‌های تایمر (<?= toPersianDigits((string) count($dtResets)) ?>)</summary>
+                    <div style="margin-top:4px; display:grid; gap:3px; font-size:.78rem; color:#475569;">
+                        <?php foreach ($dtResets as $dstRst): ?>
+                            <div>
+                                شروع: <strong><?= htmlspecialchars(toJalaliDateTimeFormatted((string) $dstRst['started_at'])) ?></strong>
+                                <?php if (!empty($dstRst['hours_override'])): ?> — مهلت: <strong><?= toPersianDigits((string) (int) $dstRst['hours_override']) ?> ساعت</strong><?php endif; ?>
+                                <?php if (!empty($dstRst['created_by_name'])): ?> — <?= htmlspecialchars((string) $dstRst['created_by_name']) ?><?php endif; ?>
+                                <?php if (!empty($dstRst['note'])): ?> — <?= htmlspecialchars((string) $dstRst['note']) ?><?php endif; ?>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </details>
+                <?php endif; ?>
+            </div>
+            <?php endif; ?>
+        </div>
         <?php } ?>
+
+        <?php if (!$designTiming && ($dtMsg !== '' || $dtErr !== '')): ?>
+            <div style="margin:8px 0; padding:8px 12px; border-radius:8px; font-size:.86rem; font-weight:700; <?= $dtErr !== '' ? 'background:#fef2f2; color:#991b1b; border:1px solid #fecaca;' : 'background:#f0fdf4; color:#166534; border:1px solid #bbf7d0;' ?>">
+                <?= $dtErr !== '' ? '⚠️ ' . htmlspecialchars($dtErr) : '✅ ' . htmlspecialchars($dtMsg) ?>
+            </div>
+        <?php endif; ?>
+
+        <?php if ($dtHasFamily): ?>
+        <div style="margin:0 0 12px; padding:8px 12px; background:#f5f3ff; border:1px solid #ddd6fe; border-radius:8px; font-size:.86rem;">
+            <form method="post" action="save_design_family_flag.php" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                <input type="hidden" name="cover_family" value="0">
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-weight:700; color:#4c1d95; margin:0;">
+                    <input type="checkbox" name="cover_family" value="1" <?= $dtFamilyFlag ? 'checked' : '' ?>
+                           <?= $canResetDesignTimer ? 'onchange="this.form.submit()"' : 'disabled' ?>
+                           style="width:auto; margin:0;">
+                    🧩 طراحی این کیس شامل کیس اصلی/زیرمجموعه‌ها هم هست
+                </label>
+                <?php if ($canResetDesignTimer): ?>
+                    <button type="submit" class="btn" style="background:#7c3aed; color:#fff; padding:3px 10px; font-size:.78rem;">ثبت تیک</button>
+                <?php endif; ?>
+                <?php if ($dtFamilyFlag): ?>
+                    <span style="background:#dcfce7; color:#166534; border-radius:999px; padding:2px 9px; font-size:.78rem; font-weight:700;">فعال</span>
+                <?php endif; ?>
+            </form>
+            <div style="margin-top:4px; color:#64748b; font-size:.76rem; line-height:1.8;">
+                اگر تیک فعال باشد، فایل طراحی این کیس (یا آپلود بعدی طراحی در این کیس) به‌عنوان طراحیِ کیس اصلی/زیرمجموعه‌ها هم حساب می‌شود تا تایمرها دوباره به اشتباه عقب‌افتاده نشان داده نشوند.
+            </div>
+        </div>
+        <?php endif; ?>
+
+        <?php if ($dtCanStopTimer): ?>
+        <div id="design-timer-stop" style="margin:0 0 12px; padding:8px 12px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; font-size:.86rem;">
+            <form method="post" action="save_design_timer_stop.php" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                <input type="hidden" name="stopped" value="0">
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-weight:700; color:#92400e; margin:0;">
+                    <input type="checkbox" name="stopped" value="1" <?= $dtStopped ? 'checked' : '' ?> style="width:auto; margin:0;">
+                    ⏹ توقف تایمر طراحی
+                </label>
+                <select name="reason" style="padding:4px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    <?php foreach ($dtStopReasons as $srKey => $srRow): ?>
+                        <option value="<?= htmlspecialchars($srKey, ENT_QUOTES) ?>" <?= (($dtStopReason ?: 'designed') === $srKey) ? 'selected' : '' ?>><?= htmlspecialchars($srRow['icon'] . ' ' . $srRow['label']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <input type="text" name="note" maxlength="250" value="<?= htmlspecialchars($dtStopNote, ENT_QUOTES) ?>" placeholder="توضیح توقف (اختیاری)"
+                       style="flex:1; min-width:150px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                <button type="submit" class="btn" style="background:#d97706; color:#fff; padding:4px 10px; font-size:.8rem;">ثبت وضعیت تایمر</button>
+                <?php if ($dtStopped): ?>
+                    <span style="background:#e2e8f0; color:#334155; border-radius:999px; padding:2px 9px; font-size:.78rem; font-weight:700;">متوقف: <?= htmlspecialchars(($dtStopReasonMeta['icon'] ?? '') . ' ' . ($dtStopReasonMeta['label'] ?? '')) ?></span>
+                <?php endif; ?>
+            </form>
+            <div style="margin-top:4px; color:#64748b; font-size:.76rem; line-height:1.8;">
+                با تیک زدن این گزینه، تایمر طراحی این کیس متوقف می‌شود و در فهرست «عقب‌مانده‌ها» و مجموع ساعات تأخیر حساب نمی‌شود.
+                برای فعال‌شدن دوباره، تیک را بردارید و ثبت کنید.
+            </div>
+        </div>
+        <?php endif; ?>
+
+        <?php if (is_admin()): ?>
+        <div id="design-delay-waiver" style="margin:0 0 12px; padding:8px 12px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; font-size:.86rem;">
+            <form method="post" action="save_design_delay_waiver.php" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
+                <?= csrf_field() ?>
+                <input type="hidden" name="case_id" value="<?= (int) $case['id'] ?>">
+                <input type="hidden" name="return_to" value="view">
+                <?php if ($dtWaived): ?>
+                    <input type="hidden" name="waive" value="0">
+                    <span style="color:#166534; font-weight:700;">✓ تأخیر طراحی این کیس صفر شده است</span>
+                    <button type="submit" class="btn" style="background:#475569; color:#fff; padding:4px 10px; font-size:.8rem;">بازگرداندن تأخیر</button>
+                <?php else: ?>
+                    <input type="hidden" name="waive" value="1">
+                    <span style="color:#334155; font-weight:700;">مدیریت تأخیر طراحی:</span>
+                    <input type="text" name="note" maxlength="250" placeholder="توضیح صفر کردن تأخیر (اختیاری)" style="flex:1; min-width:160px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    <button type="submit" class="btn" style="background:#0F172A; color:#fff; padding:4px 10px; font-size:.8rem;" onclick="return confirm('تأخیر طراحی این کیس صفر شود؟');">صفر کردن تأخیر طراحی</button>
+                <?php endif; ?>
+            </form>
+        </div>
+        <?php endif; ?>
 
         <?php if (has_role('admin') || has_permission('upload_design_files') || has_permission('upload_files') || has_permission('edit_cases') || ($isDoctor && (int) ($case['doctor_id'] ?? 0) === (int) $user['id'])): ?>
         <div id="case-upload-box" style="margin:12px 0; padding:12px; background:#f9fafb; border:1px solid #e5e7eb; border-radius:8px;">
@@ -1431,6 +1853,12 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                     <input type="checkbox" id="case-upload-compress">
                     <span>🗜 ZIP کن</span>
                 </label>
+                <?php if (!empty($subCases) || !empty($parentCase)): ?>
+                <label class="vc-up-item" id="case-upload-cover-wrap" style="cursor:pointer; display:none; background:#ede9fe; color:#4c1d95; border:1px solid #c4b5fd; border-radius:7px; padding:3px 8px;" title="اگر طراحی را در این کیس آپلود می‌کنید ولی فایل طراحیِ کیس اصلی یا زیرمجموعه‌ها هم همین‌جاست، این تیک را بزنید تا تایمر آن‌ها هم درست محاسبه شود">
+                    <input type="checkbox" id="case-upload-cover-family" value="1">
+                    <span>🧩 این طراحی شامل کیس اصلی/زیرمجموعه‌ها هم هست</span>
+                </label>
+                <?php endif; ?>
                 <input type="text" id="case-upload-description" name="description" class="vc-up-item" style="flex:1 1 200px; min-width:150px;" placeholder="توضیحات (اختیاری)" title="توضیح این ارسال — مثلاً: اصلاح طراحی، نوع پرسلن">
 
                 <button type="submit" class="btn" style="background:#06B6D4; color:#fff;">آپلود</button>
@@ -1647,6 +2075,20 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             var compressCbGlobal = document.getElementById('case-upload-compress');
             if (compressCbGlobal) compressCbGlobal.addEventListener('change', render);
 
+            // تیک «پوشش کیس اصلی/زیرمجموعه» فقط وقتی نوع فایل «طراحی نهایی» باشد دیده شود
+            var coverWrapEl = document.getElementById('case-upload-cover-wrap');
+            var coverCbEl   = document.getElementById('case-upload-cover-family');
+            function updateCoverFamilyVisibility(){
+                if (!coverWrapEl) return;
+                var typeSel = document.getElementById('case-upload-type');
+                var isDesign = !!(typeSel && typeSel.value === 'final_design');
+                coverWrapEl.style.display = isDesign ? 'inline-flex' : 'none';
+                if (!isDesign && coverCbEl) coverCbEl.checked = false;
+            }
+            var uploadTypeSelGlobal = document.getElementById('case-upload-type');
+            if (uploadTypeSelGlobal) uploadTypeSelGlobal.addEventListener('change', updateCoverFamilyVisibility);
+            updateCoverFamilyVisibility();
+
             form.addEventListener('submit', function(e){
                 e.preventDefault();
                 var msgEl = document.getElementById('case-upload-msg');
@@ -1684,6 +2126,10 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                 if (descEl && descEl.value.trim()) fd.append('description', descEl.value.trim());
                 var typeEl = document.getElementById('case-upload-type');
                 if (typeEl) fd.append('file_type', typeEl.value);
+                var coverCb = document.getElementById('case-upload-cover-family');
+                if (coverCb && coverCb.checked && typeEl && typeEl.value === 'final_design') {
+                    fd.append('cover_family', '1');
+                }
                 var xhr = new XMLHttpRequest();
                 xhr.open('POST', 'upload_case_files.php', true);
                 xhr.setRequestHeader('X-CSRF-Token', csrf);
@@ -1706,7 +2152,9 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                     if (xhr.status === 200 && resp && resp.success) {
                         if (bar) bar.style.width = '100%';
                         if (pct) pct.textContent = '100%';
-                        if (msgEl) { msgEl.textContent = ((resp.uploaded || 0) + ' فایل با موفقیت آپلود شد.'); msgEl.style.color = '#166534'; }
+                        var okMsg = ((resp.uploaded || 0) + ' فایل با موفقیت آپلود شد.');
+                        if (resp.covered) okMsg += ' — پوشش طراحی برای ' + resp.covered + ' کیس اصلی/زیرمجموعه ثبت شد.';
+                        if (msgEl) { msgEl.textContent = okMsg; msgEl.style.color = '#166534'; }
                         setTimeout(function(){ location.reload(); }, 800);
                     } else if (resp && resp.partial) {
                         // بعضی فایل‌ها ذخیره شده‌اند → پیام واضح بده و لیست را به‌روز کن
@@ -2009,10 +2457,20 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                 ];
             }
 
-            $canDeleteFolder = has_permission('edit_cases') || has_permission('upload_files') || has_role('admin');
+            // مدیر (شامل مدیر شعبه) یا دارندهٔ مجوز فایل → هر پوشه را تغییر نام/حذف می‌کند.
+            // «خود آپلودکننده» هم دکمه‌ها را می‌بیند؛ کنترل نهاییِ مالکیت در سرور انجام می‌شود.
+            $userUploadedAnyInCase = false;
+            foreach ($files as $fRowChk) {
+                if ((int) ($fRowChk['uploader_id'] ?? 0) === (int) $user['id']) { $userUploadedAnyInCase = true; break; }
+            }
+            $canManageFolders = is_admin()
+                || has_permission('edit_cases')
+                || has_permission('upload_files')
+                || has_permission('upload_design_files')
+                || $userUploadedAnyInCase;
 
             $folderActionsHtml = '';
-            if ($canDeleteFolder) {
+            if ($canManageFolders) {
                 $folderActionsHtml .=
                     '<button type="button" class="btn js-vc-del-folder" style="background:#fee2e2; color:#991b1b;"'
                   . ' data-case="' . (int) $case['id'] . '" data-folder="__FOLDER__" data-count="__COUNT__"'
@@ -2024,6 +2482,7 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
             renderFileDetailsView($fileRows, [
                 'empty'                  => 'برای این کیس فایلی آپلود نشده است. با «📁 پوشه جدید» شروع کنید یا فایل آپلود کنید.',
                 'folder_actions'         => $folderActionsHtml,
+                'folder_rename'          => $canManageFolders ? ['action' => 'case_folder_action.php', 'all' => 0] : [],
                 'folder_download_action' => 'download_case_folder.php?case=' . (int) $case['id'] . '&folder=__FOLDER__',
                 'folder_new'             => true,   // دکمهٔ «＋ زیرپوشه» روی هر پوشه
                 'folder_upload'          => true,   // دکمهٔ «⬆ آپلود اینجا» روی هر پوشه
@@ -3155,7 +3614,12 @@ require_once __DIR__ . '/../includes/upload_error_modal.php';
                     <tbody>
                     <?php foreach ($caseSharedFiles as $sf): ?>
                         <tr>
-                            <td><?= htmlspecialchars($sf['original_name']) ?></td>
+                            <td>
+                                <?= htmlspecialchars($sf['original_name']) ?>
+                                <?php if (!empty($sf['rel_path'])): ?>
+                                    <div style="font-size:0.75rem; color:#0e7490; direction:ltr; text-align:left;">📂 <?= htmlspecialchars((string) $sf['rel_path']) ?></div>
+                                <?php endif; ?>
+                            </td>
                             <td><?= htmlspecialchars($sf['uploader_name'] ?? '—') ?></td>
                             <td style="white-space:pre-wrap; max-width:260px;"><?= htmlspecialchars($sf['description'] ?? '') ?: '—' ?></td>
                             <td><?= !empty($sf['size']) ? toPersianDigits(round((int) $sf['size'] / 1024)) . ' KB' : '—' ?></td>

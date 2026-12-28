@@ -34,7 +34,12 @@ try {
         exit;
     }
     $path = resolve_upload_path('cases/' . $row['case_id'] . '/' . $row['filename']);
-    if (is_file($path)) @unlink($path);
+    if (is_file($path)) {
+        @unlink($path);
+        if (function_exists('cleanupEmptyUploadDirs')) {
+            cleanupEmptyUploadDirs(dirname($path), uploads_path('cases/' . $row['case_id']));
+        }
+    }
     $legacy = legacy_uploads_path('cases/' . $row['case_id'] . '/' . $row['filename']);
     if ($legacy !== $path && is_file($legacy)) @unlink($legacy);
     $del = db()->prepare('DELETE FROM case_files WHERE id = ?');

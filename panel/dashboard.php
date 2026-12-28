@@ -7,6 +7,16 @@ $role = $user['role'];
 
 use Morilog\Jalali\Jalalian;
 
+// خلاصهٔ عملکرد طراح: تعداد کیس‌ها، مجموع واحدها و ساعات عقب‌افتاده از برنامه
+$dashDesignerSummary = null;
+if (function_exists('is_designer_user') && is_designer_user($user)) {
+    $dashDesignerIds = function_exists('designerScopeIds') ? designerScopeIds($user) : [];
+    if (empty($dashDesignerIds) && !empty($user['id'])) $dashDesignerIds = [(int) $user['id']];
+    if (!empty($dashDesignerIds)) {
+        $dashDesignerSummary = designerDeadlineSummary($dashDesignerIds);
+    }
+}
+
 panel_layout_start('داشبورد');
 
 // ─── نوبت‌های اسکن: امروز و فردا (کارکنان/مدیران همهٔ شعبه، پزشک فقط نوبت‌های خودش) ───
@@ -59,6 +69,36 @@ if ($dashCanAppts):
             </div>
         <?php endif; ?>
     </div>
+<?php endif; ?>
+
+<?php if ($dashDesignerSummary):
+    $ddOverdueCases = (int) ($dashDesignerSummary['overdue_cases'] ?? 0);
+    $ddOverdueUnits = (int) ($dashDesignerSummary['overdue_units'] ?? 0);
+    $ddOverdueHours = (int) round((float) ($dashDesignerSummary['overdue_hours'] ?? 0));
+?>
+<div class="form-card" style="margin-bottom:20px; border:1px solid #fecaca; background:#fff7f7;">
+    <h4 style="margin:0 0 10px; color:#991b1b; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span>⏱ وضعیت برنامهٔ طراحی من</span>
+        <span style="display:flex; gap:6px; flex-wrap:wrap;">
+            <a class="btn" href="design_delays.php" style="background:#6d28d9; color:#fff; padding:5px 12px; font-size:.82rem;">⏱ صفحهٔ تأخیر طراحی</a>
+            <a class="btn" href="cases.php?overdue=1" style="background:#991b1b; color:#fff; padding:5px 12px; font-size:.82rem;">مشاهدهٔ کیس‌های عقب‌مانده</a>
+        </span>
+    </h4>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px;">
+        <div style="background:#fff; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; text-align:center;">
+            <div style="font-size:.8rem; color:#7f1d1d;">کیس‌های عقب‌مانده</div>
+            <div style="font-size:1.55rem; font-weight:800; color:<?= $ddOverdueCases > 0 ? '#b91c1c' : '#166534' ?>; margin-top:4px;"><?= toPersianDigits((string) $ddOverdueCases) ?></div>
+        </div>
+        <div style="background:#fff; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; text-align:center;">
+            <div style="font-size:.8rem; color:#7f1d1d;">مجموع واحدهای عقب‌مانده</div>
+            <div style="font-size:1.55rem; font-weight:800; color:<?= $ddOverdueUnits > 0 ? '#b91c1c' : '#166534' ?>; margin-top:4px;"><?= toPersianDigits((string) $ddOverdueUnits) ?></div>
+        </div>
+        <div style="background:#fff; border:1px solid #fecaca; border-radius:10px; padding:10px 12px; text-align:center;">
+            <div style="font-size:.8rem; color:#7f1d1d;">مجموع ساعات تأخیر از برنامه</div>
+            <div style="font-size:1.55rem; font-weight:800; color:<?= $ddOverdueHours > 0 ? '#b91c1c' : '#166534' ?>; margin-top:4px;"><?= toPersianDigits((string) $ddOverdueHours) ?> <small style="font-size:.8rem; font-weight:600;">ساعت</small></div>
+        </div>
+    </div>
+</div>
 <?php endif; ?>
 
 <?php

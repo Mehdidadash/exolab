@@ -104,6 +104,13 @@ if ($fileType === '') {
 if (!in_array($fileType, array_keys(caseFileTypeConfig()['options']), true)) {
     $fileType = caseFileTypeDefault($user);
 }
+// تیک «این طراحی شامل کیس اصلی/زیرمجموعه هم می‌شود» (فقط برای فایل طراحی)
+$coverFamily = !empty($_POST['cover_family']) || !empty($_GET['cover_family']);
+$isDesignType = in_array($fileType, ['final_design', 'design_html'], true);
+if (!$coverFamily && $isDesignType && function_exists('caseFamilyDesignCoverEnabled')) {
+    $coverFamily = caseFamilyDesignCoverEnabled($caseId);
+}
+$coverFileId = 0;
 
 /**
  * مسیرهای نسبیِ آپلودِ پوشه‌ای.
@@ -174,7 +181,7 @@ if ($compress && $fileCount > 1) {
         $zipBase = 'case_' . $caseId;
     }
     // Dedup: if this ZIP display name already exists for the case, append _YYYYMMDD
-    $zipName = uniqueCaseFileName($caseId, $zipBase . '.zip');
+    $zipName = uniqueCaseFileName($caseId, $zipBase . '.zip', $folderName);
     $zipPath = $uploadDir . $zipName;
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
@@ -232,6 +239,9 @@ if ($compress && $fileCount > 1) {
                     $ins = db()->prepare('INSERT INTO case_files (case_id, filename, original_name, rel_path, description, file_type, mime, size, uploader_id, created_at) VALUES (?, ?, ?, ?, ?, ?, "application/zip", ?, ?, NOW())');
                     $ins->execute([$caseId, $zipName, $zipName, $folderName, $description, $fileType, $size, (int) ($user['id'] ?? 0)]);
                     $uploaded = 1;
+                    if ($isDesignType && $coverFamily && $coverFileId <= 0) {
+                        $coverFileId = (int) db()->lastInsertId();
+                    }
                 } catch (\Throwable $e) {
                     $errors[] = 'db_insert_error';
                     error_log("upload_case_files: zip DB insert failed: " . $e->getMessage());
@@ -241,13 +251,19 @@ if ($compress && $fileCount > 1) {
         }
     }
     header('Content-Type: application/json; charset=utf-8');
+    $coveredCount = 0;
     if ($uploaded > 0) {
         log_case_activity($caseId, 'file_upload', 'آپلود فایل ZIP: ' . $zipName . ' (نوع: ' . $fileType . ')' . ($folderName ? ' — از پوشه: ' . $folderName : ''));
         notifyCaseFileParticipants($caseId, (int) ($user['id'] ?? 0), $uploaded);
+        if ($isDesignType && $coverFamily && $coverFileId > 0) {
+            $covRes = recordCaseDesignFamilyCoverage($caseId, $coverFileId, null, (int) ($user['id'] ?? 0));
+            if (!empty($covRes['ok'])) $coveredCount = (int) ($covRes['covered'] ?? 0);
+        }
     }
     echo json_encode([
         'success' => empty($errors),
         'uploaded' => $uploaded,
+        'covered' => $coveredCount,
         'errors' => $errors,
         'error_messages' => array_map('uploadErrorLabel', $errors),
         'compressed' => true
@@ -290,13 +306,37 @@ foreach ($files['error'] as $idx => $err) {
         continue;
     }
 
+    // ── فایل ZIP: استخراج خودکار داخل پوشه‌ای هم‌نامِ ZIP و حذف خودِ ZIP ──
+    // (خودِ فایل ZIP ذخیره نمی‌شود؛ فقط فایل‌های استخراج‌شده به‌صورت ردیف‌های
+    //  داخل پوشه در درخت فایل‌های کیس می‌آیند تا بدون دانلود کل ZIP قابل مشاهده باشند.)
+    if ($ext === 'zip') {
+        $zipRes = storeCaseZipAsFolder($caseId, $tmp, $orig, $uploadDir, $fileType, $description, (int) ($user['id'] ?? 0), $relPath);
+        if (!empty($zipRes['extracted'])) {
+            $uploaded += (int) $zipRes['extracted'];
+            if ($isDesignType && $coverFamily && $coverFileId <= 0 && !empty($zipRes['ids'])) {
+                $coverFileId = (int) $zipRes['ids'][0];
+            }
+            foreach (($zipRes['errors'] ?? []) as $ze) {
+                if ($ze !== 'zip_open_failed' && $ze !== 'zip_unsupported') $errors[] = $ze;
+            }
+            continue;
+        }
+        // اگر استخراج ناموفق بود (ZIP معیوب/ رمزدار/بدون فایل مجاز) خودِ ZIP مثل قبل ذخیره می‌شود.
+    }
+
     // Dedup display name: if a file with the same name exists for this case, append _YYYYMMDD
     // نام‌گذاری خودکار (مشترک با صفحهٔ کیس‌ها — تابع واحد caseFileDisplayName)
     // فایلِ خام داخل پوشه → «نام پوشه_شماره کیس_نام پوشه_نام فایل»
-    $displayName = caseFileDisplayName($caseId, $orig, $fileType, isFolderUploadFile($relPath), $folderName);
+    $displayName = caseFileDisplayName($caseId, $orig, $fileType, isFolderUploadFile($relPath), $folderName, $relPath);
 
+    // پوشهٔ فیزیکی واقعی برای فایل‌های داخل پوشه ساخته می‌شود
+    $physicalDir = caseFilePhysicalDir($relPath);
+    if ($physicalDir !== '') {
+        ensure_uploads_dir('cases/' . $caseId . '/' . $physicalDir);
+    }
     $safe = bin2hex(random_bytes(8)) . '.' . $ext;
-    $dest = $uploadDir . $safe;
+    $storedName = storeNameInFolder($relPath, $safe);
+    $dest = $uploadDir . str_replace('/', DIRECTORY_SEPARATOR, $storedName);
 
     if (move_uploaded_file($tmp, $dest)) {
         @chmod($dest, 0644);
@@ -304,9 +344,13 @@ foreach ($files['error'] as $idx => $err) {
             $ins = db()->prepare(
                 'INSERT INTO case_files (case_id, filename, original_name, rel_path, description, file_type, mime, size, uploader_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())'
             );
-            $ins->execute([$caseId, $safe, $displayName, $relPath, $description, $fileType, $mime, $size, (int) ($user['id'] ?? 0)]);
+            $ins->execute([$caseId, $storedName, $displayName, $relPath, $description, $fileType, $mime, $size, (int) ($user['id'] ?? 0)]);
             $uploaded++;
+            if ($isDesignType && $coverFamily && $coverFileId <= 0) {
+                $coverFileId = (int) db()->lastInsertId();
+            }
         } catch (\Throwable $e) {
+            @unlink($dest);
             $errors[] = "db_insert_error";
             error_log("upload_case_files: DB insert failed for $orig: " . $e->getMessage());
         }
@@ -317,14 +361,23 @@ foreach ($files['error'] as $idx => $err) {
 }
 
 header('Content-Type: application/json; charset=utf-8');
+$coveredCount = 0;
 if ($uploaded > 0) {
     $folderNote = ($hasRelPaths && $folderName) ? ' — از پوشه: ' . $folderName : '';
     log_case_activity($caseId, 'file_upload', 'آپلود ' . $uploaded . ' فایل (نوع: ' . $fileType . ')' . $folderNote);
     notifyCaseFileParticipants($caseId, (int) ($user['id'] ?? 0), $uploaded);
+    if ($isDesignType && $coverFamily && $coverFileId > 0) {
+        $covRes = recordCaseDesignFamilyCoverage($caseId, $coverFileId, null, (int) ($user['id'] ?? 0));
+        if (!empty($covRes['ok'])) $coveredCount = (int) ($covRes['covered'] ?? 0);
+        if ($coveredCount > 0) {
+            log_case_activity($caseId, 'design_family_cover', 'پوشش طراحی برای ' . $coveredCount . ' کیس اصلی/زیرمجموعه');
+        }
+    }
 }
 echo json_encode([
     'success' => empty($errors),
     'uploaded' => $uploaded,
+    'covered' => $coveredCount,
     'partial' => ($uploaded > 0 && !empty($errors)),
     'errors' => $errors,
     'error_messages' => array_map('uploadErrorLabel', $errors),

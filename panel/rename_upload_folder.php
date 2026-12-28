@@ -20,78 +20,93 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $user   = current_user();
 $folder = sanitizeRelPath((string) ($_POST['folder'] ?? ''));
 $scopeAll = !empty($_POST['all']) && (is_admin() || ($user['role'] ?? '') === 'designer');
+$scopeUser = !empty($_POST['user']) ? (int) $_POST['user'] : 0;
 $newRaw = trim((string) ($_POST['new_name'] ?? ''));
 
 $redirectBack = 'uploads.php' . ($scopeAll ? '?tab=all' : '');
+$backErr = static function (string $back, string $code): void {
+    header('Location: ' . $back . (strpos($back, '?') === false ? '?' : '&') . 'error=' . $code);
+    exit;
+};
 
-if ($folder === null) {
-    header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'error=invalid_folder');
-    exit;
-}
-$root = relPathRoot($folder)['root'] ?? null;
-if ($root === null) {
-    header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'error=invalid_folder');
-    exit;
+if ($folder === null || $folder === '') {
+    $backErr($redirectBack, 'invalid_folder');
 }
 
 // ─── اعتبارسنجی نامِ جدید ───
 // همان قواعدِ sanitizeRelPath: فقط نامِ یک سگمنت، بدون / \ .. و کاراکترهای کنترلی.
 $newName = sanitizeRelPath($newRaw);
 if ($newName === null || $newName === '' || strpos($newName, '/') !== false) {
-    header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'error=bad_name');
+    $backErr($redirectBack, 'bad_name');
+}
+
+// والدِ پوشه حفظ می‌شود: a/b/c  →  a/b/<new>  (پشتیبانی از زیرپوشه)
+$slash      = strrpos($folder, '/');
+$parentPath = ($slash === false) ? '' : substr($folder, 0, $slash);
+$oldName    = ($slash === false) ? $folder : substr($folder, $slash + 1);
+$newFolder  = ($parentPath === '') ? $newName : ($parentPath . '/' . $newName);
+
+if ($newFolder === $folder) {
+    header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'msg=renamed&n=0');
     exit;
 }
 
 // ─── فایل‌های این پوشه (و زیرپوشه‌هایش) ───
 $sql = 'SELECT id, user_id, rel_path FROM user_uploads WHERE (rel_path = ? OR rel_path LIKE ?)';
-$params = [$root, $root . '/%'];
+$params = [$folder, $folder . '/%'];
 if (!$scopeAll) {
     // حالت «فایل‌های من» → فقط آپلودهای خود کاربر تغییر می‌کنند
     $sql .= ' AND user_id = ?';
     $params[] = (int) $user['id'];
+} elseif ($scopeUser > 0) {
+    // کتابخانهٔ مشترک: فقط پوشهٔ همان آپلودکننده (سگمنت گروه)
+    $sql .= ' AND user_id = ?';
+    $params[] = $scopeUser;
 }
 $st = db()->prepare($sql);
 $st->execute($params);
 $rows = $st->fetchAll();
 
 if (empty($rows)) {
-    header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'error=notfound');
-    exit;
+    $backErr($redirectBack, 'notfound');
 }
 
-// ─── بررسی تکراری نبودن نامِ جدید (در همان محدوده) ───
-$dupSql = 'SELECT COUNT(*) FROM user_uploads WHERE (rel_path = ? OR rel_path LIKE ?) AND rel_path NOT IN (';
-$dupSql .= implode(',', array_fill(0, count($rows), '?'));
-$dupSql .= ')';
-$dupParams = [$newName, $newName . '/%'];
-foreach ($rows as $r) { $dupParams[] = $r['rel_path']; }
+// ─── بررسی تکراری نبودن نامِ جدید (در همان محدوده، به‌جز خودِ این ردیف‌ها) ───
+$idList = implode(',', array_fill(0, count($rows), '?'));
+$dupSql = 'SELECT COUNT(*) FROM user_uploads WHERE (rel_path = ? OR rel_path LIKE ?) AND id NOT IN (' . $idList . ')';
+$dupParams = [$newFolder, $newFolder . '/%'];
+foreach ($rows as $r) { $dupParams[] = (int) $r['id']; }
+if (!$scopeAll) {
+    $dupSql .= ' AND user_id = ?';
+    $dupParams[] = (int) $user['id'];
+} elseif ($scopeUser > 0) {
+    $dupSql .= ' AND user_id = ?';
+    $dupParams[] = $scopeUser;
+}
 try {
-    if (!$scopeAll) { $dupSql .= ' AND user_id = ?'; $dupParams[] = (int) $user['id']; }
     $dup = db()->prepare($dupSql);
     $dup->execute($dupParams);
     if ((int) $dup->fetchColumn() > 0) {
-        header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'error=duplicate');
-        exit;
+        $backErr($redirectBack, 'duplicate');
     }
 } catch (Throwable $e) {
     // اگر چک تکراری بودن خطا داد، از آن عبور می‌کنیم (بهتر از بلاک کردنِ کاربر)
 }
 
 // ─── به‌روزرسانی rel_path همهٔ فایل‌ها ───
-// «root/rest» → «newName/rest»  (فایلِ بدون زیرمسیر: «root» → «newName»)
+// «folder/rest» → «newFolder/rest»  (فایلِ بدون زیرمسیر: «folder» → «newFolder»)
 $upd = db()->prepare('UPDATE user_uploads SET rel_path = ? WHERE id = ?');
 $renamed = 0;
 foreach ($rows as $r) {
     $rel = (string) $r['rel_path'];
-    $rest = '';
-    if ($rel === $root) {
+    if ($rel === $folder) {
         $rest = '';
-    } elseif (strpos($rel, $root . '/') === 0) {
-        $rest = substr($rel, strlen($root) + 1);
+    } elseif (strpos($rel, $folder . '/') === 0) {
+        $rest = substr($rel, strlen($folder) + 1);
     } else {
         continue;   // نباید پیش بیاید (کوئری بالا فقط همان‌ها را می‌آورد)
     }
-    $newRel = $rest === '' ? $newName : ($newName . '/' . $rest);
+    $newRel = $rest === '' ? $newFolder : ($newFolder . '/' . $rest);
     try {
         $upd->execute([$newRel, (int) $r['id']]);
         $renamed++;
@@ -100,6 +115,6 @@ foreach ($rows as $r) {
     }
 }
 
-audit_log_save('user_upload_folder', 0, 'تغییر نام پوشهٔ آپلود: ' . $root . ' → ' . $newName);
+audit_log_save('user_upload_folder', 0, 'تغییر نام پوشهٔ آپلود: ' . $folder . ' → ' . $newFolder);
 header('Location: ' . $redirectBack . (strpos($redirectBack, '?') === false ? '?' : '&') . 'msg=renamed&n=' . $renamed);
 exit;

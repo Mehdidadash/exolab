@@ -21,7 +21,8 @@
  *         'folder_download_action' => الگوی لینک دانلود ZIP پوشه (__FOLDER__ جایگزین می‌شود),
  *         'folder_rename' => ['action' => آدرس، 'all' => 0|1],
  *         'strip_first_segment' => true → سگمنتِ اولِ rel_path فقط «گروه» است (مثلاً آپلودکننده)
- *                                  و در عملیاتِ پوشه (نام/دانلود/ZIP) حذف می‌شود]
+ *                                  و در عملیاتِ پوشه (نام/دانلود/ZIP) حذف می‌شود؛
+ *                                  شناسهٔ آپلودکننده (پس از « #») در __USERID__ و data-scope-user است]
  */
 
 if (!function_exists('flRelPathRootSafe')) {
@@ -275,9 +276,15 @@ if (!function_exists('renderFileDetailsView')) {
                 // سگمنتِ اول فقط برای گروه‌بندیِ نمایشی است و نباید در عملیاتِ پوشه بیاید.
                 $isGroupRoot = !empty($opts['strip_first_segment']) && $depth === 0;
                 $realPath = $fPath;
+                $groupUserId = 0;
                 if (!empty($opts['strip_first_segment'])) {
                     $slashPos = strpos($fPath, '/');
                     $realPath = ($slashPos === false) ? '' : substr($fPath, $slashPos + 1);
+                    // گروه‌بندیِ کتابخانهٔ مشترک: «نام آپلودکننده #شناسه» → شناسهٔ آپلودکننده
+                    $firstSeg = explode('/', $fPath)[0] ?? '';
+                    if (preg_match('/ #(\d+)$/', $firstSeg, $mmGrp)) {
+                        $groupUserId = (int) $mmGrp[1];
+                    }
                 }
                 $node     = $tree['folders'][$fPath];
                 $children = $node['files'];
@@ -299,13 +306,31 @@ if (!function_exists('renderFileDetailsView')) {
                 };
                 $collect($node);
 
+                // توضیحاتِ پوشه: اولین توضیحِ غیرخالی در فایل‌های داخل پوشه (یا زیرپوشه‌ها)
+                // — مثلاً توضیحی که هنگام آپلود ZIP/پوشه وارد شده و باید قابل خواندن باشد.
+                $folderDesc = '';
+                foreach ($children as $cDescRow) {
+                    $dTxt = trim((string) ($cDescRow['description'] ?? ''));
+                    if ($dTxt !== '') { $folderDesc = $dTxt; break; }
+                }
+                if ($folderDesc === '') {
+                    foreach ($tree['folders'] as $pDesc => $nDesc) {
+                        if ($pDesc === $fPath || strpos($pDesc, $fPath . '/') === 0) {
+                            foreach ($nDesc['files'] as $cDescRow2) {
+                                $dTxt2 = trim((string) ($cDescRow2['description'] ?? ''));
+                                if ($dTxt2 !== '') { $folderDesc = $dTxt2; break 2; }
+                            }
+                        }
+                    }
+                }
+
                 $total    = flFolderChildCount($tree, $fPath);
                 $folderId = 'flf-' . substr(md5($fPath), 0, 8);
                 ?>
                 <div class="fl-folder-wrap" data-folder-wrap="<?= htmlspecialchars($fPath, ENT_QUOTES) ?>">
                     <div class="fl-row fl-row--folder" data-folder="<?= htmlspecialchars($fPath, ENT_QUOTES) ?>"
                          data-depth="<?= $depth ?>">
-                        <span class="fl-name">
+                        <span class="fl-name" style="flex-wrap:wrap; row-gap:2px;">
                             <button type="button" class="fl-caret js-fl-toggle" aria-expanded="true"
                                     data-target="#<?= $folderId ?>" title="باز/بسته کردن پوشه">▾</button>
                             <?php // نشانگرِ سطح: «ریشه» برای عمق ۰ و شمارهٔ سطح برای بقیه ?>
@@ -331,6 +356,10 @@ if (!function_exists('renderFileDetailsView')) {
                                 <span class="fl-badge fl-badge--type"
                                       style="background:<?= htmlspecialchars($fType['badge']) ?>; color:<?= htmlspecialchars($fType['text']) ?>;"
                                       title="نوع پوشه (از محتوای آن استنتاج شده)"><?= htmlspecialchars($fType['label']) ?></span>
+                            <?php endif; ?>
+                            <?php if ($folderDesc !== ''): ?>
+                                <span class="fl-folder-desc" style="flex-basis:100%; font-weight:400; font-size:.78rem; color:#374151; background:#f3f4f6; border-radius:6px; padding:2px 6px; white-space:pre-wrap; line-height:1.6;"
+                                      title="توضیحات ثبت‌شده هنگام آپلود">📝 <?= htmlspecialchars($folderDesc) ?></span>
                             <?php endif; ?>
                         </span>
                         <span class="fl-size fl-meta"><?= $gSize ? formatFileSize($gSize) : '—' ?></span>
@@ -361,6 +390,7 @@ if (!function_exists('renderFileDetailsView')) {
                                         data-folder="<?= htmlspecialchars($realPath, ENT_QUOTES) ?>"
                                         data-action="<?= htmlspecialchars((string) $opts['folder_rename']['action']) ?>"
                                         data-scope-all="<?= !empty($opts['folder_rename']['all']) ? '1' : '0' ?>"
+                                        data-scope-user="<?= $groupUserId > 0 ? $groupUserId : '' ?>"
                                         title="تغییر نام این پوشه">✏ نام</button>
                             <?php endif; ?>
                             <?php
@@ -378,8 +408,8 @@ if (!function_exists('renderFileDetailsView')) {
                             // مگر با folder_actions_on_group.
                             if (!empty($opts['folder_actions']) && (!$isGroupRoot || !empty($opts['folder_actions_on_group']))) {
                                 echo str_replace(
-                                    ['__FULLPATH__', '__FOLDER__', '__COUNT__'],
-                                    [htmlspecialchars($fPath, ENT_QUOTES), htmlspecialchars($realPath, ENT_QUOTES), (string) $total],
+                                    ['__FULLPATH__', '__FOLDER__', '__COUNT__', '__USERID__'],
+                                    [htmlspecialchars($fPath, ENT_QUOTES), htmlspecialchars($realPath, ENT_QUOTES), (string) $total, (string) $groupUserId],
                                     (string) $opts['folder_actions']
                                 );
                             }

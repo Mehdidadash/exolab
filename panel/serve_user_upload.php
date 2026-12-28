@@ -40,14 +40,20 @@ $ext = strtolower(pathinfo($up['original_name'], PATHINFO_EXTENSION));
 $types = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
     'gif' => 'image/gif', 'webp' => 'image/webp', 'bmp' => 'image/bmp',
-    'stl' => 'model/stl', 'ply' => 'application/octet-stream',
+    'stl' => 'model/stl', 'ply' => 'application/octet-stream', 'obj' => 'model/obj',
+    'stp' => 'application/step', 'step' => 'application/step',
+    '3mf' => 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml',
     'zip' => 'application/zip', 'rar' => 'application/x-rar-compressed',
-    'txt' => 'text/plain', 'pdf' => 'application/pdf',
+    'txt' => 'text/plain; charset=utf-8', 'xml' => 'application/xml',
+    'json' => 'application/json; charset=utf-8',
+    'dcm' => 'application/dicom', 'dicom' => 'application/dicom',
+    'pdf' => 'application/pdf',
 ];
 $mime = $types[$ext] ?? ($up['mime'] ?: 'application/octet-stream');
 $isImage = in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'], true);
-// PDF هم به‌صورت inline نمایش داده می‌شود تا کاربر لازم نباشد اول دانلودش کند
-$isInline = $isImage || $ext === 'pdf';
+// PDF، متن، و مدل‌های سه‌بعدی به‌صورت inline باز می‌شوند تا بدون دانلود کل آرشیو
+// قابل مشاهده باشند (فایل‌های داخل ZIP استخراج‌شده هم از همین مسیر باز می‌شوند).
+$isInline = $isImage || in_array($ext, ['pdf', 'txt', 'xml', 'json', 'stl', 'ply', 'obj', '3mf', 'stp', 'step', 'dcm', 'dicom'], true);
 
 // ⚠️ امنیت: فایل HTML هرگز با Content-Type: text/html سرو نمی‌شود؛
 // در غیر این صورت اسکریپت داخل آن در دامنهٔ سایت اجرا می‌شد (XSS).

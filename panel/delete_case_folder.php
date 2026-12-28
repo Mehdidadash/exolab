@@ -54,15 +54,17 @@ if ($root === null) {
     echo json_encode(['success' => false, 'error' => 'invalid_folder']);
     exit;
 }
+// برای حذفِ زیرپوشه هم مسیرِ کامل ملاک است (نه فقط ریشه) تا پوشهٔ والد حذف نشود.
+$folderFull = (string) $folder;
 
 // ─── دسترسی ───
-// حذفِ پوشه = حذفِ همهٔ فایل‌های داخلش (از جمله فایل‌های طراحانِ دیگر که برای این
-// کاربر پنهان‌اند) → فقط مدیر/کارمند یا دارندهٔ upload_files/edit_cases.
-// (طراحِ ساده فقط فایل/پوشهٔ خودش را می‌بیند و نباید پوشهٔ دیگران را پاک کند.)
-$canManage = is_admin()
+// مدیر (شامل مدیر شعبه) یا دارندهٔ مجوزهای فایل → هر پوشه.
+// در غیر این صورت «خود آپلودکننده» فقط پوشه‌ای که همهٔ فایل‌هایش را خودش آپلود کرده است.
+$canManageAll = is_admin()
     || has_permission('edit_cases')
-    || has_permission('upload_files');
-if (!$canManage || !userCanViewCaseId($caseId, $user)) {
+    || has_permission('upload_files')
+    || has_permission('upload_design_files');
+if (!userCanViewCaseId($caseId, $user)) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['success' => false, 'error' => 'forbidden', 'message' => 'دسترسی غیرمجاز.']);
@@ -72,10 +74,10 @@ if (!$canManage || !userCanViewCaseId($caseId, $user)) {
 try {
     // فایل‌های همین پوشه (و زیرپوشه‌هایش)
     $st = db()->prepare(
-        'SELECT id, filename FROM case_files
+        'SELECT id, filename, uploader_id, rel_path FROM case_files
          WHERE case_id = ? AND (rel_path = ? OR rel_path LIKE ?)'
     );
-    $st->execute([$caseId, $root, $root . '/%']);
+    $st->execute([$caseId, $folderFull, $folderFull . '/%']);
     $rows = $st->fetchAll();
 
     if (empty($rows)) {
@@ -85,26 +87,61 @@ try {
         exit;
     }
 
+    if (!$canManageAll) {
+        $uid = (int) ($user['id'] ?? 0);
+        $allMine = true;
+        $realCount = 0;
+        $keepMine = false;
+        foreach ($rows as $r) {
+            $rel = (string) ($r['rel_path'] ?? '');
+            $up  = (int) ($r['uploader_id'] ?? 0);
+            if (substr($rel, -5) === '.keep') {
+                if ($up === $uid) $keepMine = true;
+                continue;
+            }
+            $realCount++;
+            if ($up !== $uid) { $allMine = false; break; }
+        }
+        $canManage = ($realCount > 0 && $allMine) || ($realCount === 0 && $keepMine);
+        if (!$canManage) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['success' => false, 'error' => 'forbidden', 'message' => 'فقط مدیر یا آپلودکنندهٔ فایل‌های این پوشه می‌تواند آن را حذف کند.']);
+            exit;
+        }
+    }
+
     $del = db()->prepare('DELETE FROM case_files WHERE id = ?');
     $deleted = 0;
+    $caseDir = uploads_path('cases/' . $caseId);
     foreach ($rows as $r) {
         // فایل فیزیکی (هر دو مکان: ریشهٔ جدید و مکان قدیمی)
         $path = resolve_upload_path('cases/' . $caseId . '/' . $r['filename']);
-        if (is_file($path)) @unlink($path);
+        if (is_file($path)) {
+            @unlink($path);
+            if (function_exists('cleanupEmptyUploadDirs')) cleanupEmptyUploadDirs(dirname($path), $caseDir);
+        }
         $legacy = legacy_uploads_path('cases/' . $caseId . '/' . $r['filename']);
         if ($legacy !== $path && is_file($legacy)) @unlink($legacy);
 
         $del->execute([$r['id']]);
         $deleted++;
     }
+    if (function_exists('cleanupEmptyUploadDirs') && function_exists('caseUploadPhysicalDirFromPath')) {
+        $physFolder = caseUploadPhysicalDirFromPath($folderFull);
+        if ($physFolder !== '') {
+            $folderAbs = uploads_path('cases/' . $caseId . '/' . $physFolder);
+            if (is_dir($folderAbs)) cleanupEmptyUploadDirs($folderAbs, $caseDir);
+        }
+    }
 
-    log_case_activity($caseId, 'file_delete', 'حذف پوشهٔ «' . $root . '» با ' . $deleted . ' فایل');
+    log_case_activity($caseId, 'file_delete', 'حذف پوشهٔ «' . $folderFull . '» با ' . $deleted . ' فایل');
 
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
         'success' => true,
         'deleted' => $deleted,
-        'folder'  => $root,
+        'folder'  => $folderFull,
     ], JSON_UNESCAPED_UNICODE);
     exit;
 } catch (Throwable $e) {
